@@ -100,7 +100,8 @@ async function onNav(e) {
   if (nav === 'back') page = Math.max(0, page - 1);
   if (nav === 'next') page += 1;
   if (nav === 'done') {
-    ctx.camp.settings = await ctx.data.saveSettings({ setupDone: true, welcomed: true });
+    localStorage.setItem('camp.welcomed.v1', '1');
+    ctx.camp.settings = await ctx.data.saveSettings({ setupDone: true });
     close(); ctx.bus.dispatchEvent(new Event('camp-changed')); ctx.go('today');
     return;
   }

@@ -10,6 +10,7 @@ import * as patterns from './views/patterns.js';
 import { openSetup } from './views/setup.js';
 
 const VIEWS = { today, map: mapView, camera, log, patterns };
+const WELCOMED_KEY = 'camp.welcomed.v1'; // device-local on purpose: the camp account is shared
 const mounted = new Set();
 const bus = new EventTarget();
 const ctx = { bus, data, camp: null, forecast: undefined, center: null, introRunning: false, go, openSetup: () => openSetup(ctx), refreshForecast };
@@ -81,7 +82,7 @@ async function welcome() {
   ov.querySelector('.welcome-card').addEventListener('click', async (e) => {
     const b = e.target.closest('button'); if (!b) return;
     ov.hidden = true; ov.innerHTML = '';
-    ctx.camp.settings = await data.saveSettings({ welcomed: true });
+    localStorage.setItem(WELCOMED_KEY, '1'); // per phone: every phone gets its own fly-in once
     if (b.dataset.go === 'setup') openSetup(ctx);
   });
 }
@@ -98,7 +99,7 @@ async function start() {
   ctx.center = centerOf(ctx.camp);
   setStatus();
   refreshForecast();
-  if (!ctx.camp.settings?.welcomed) await welcome();
+  if (!localStorage.getItem(WELCOMED_KEY)) await welcome();
   else go((location.hash || '#today').slice(1));
 
   // keep things fresh and flush offline saves when signal returns
