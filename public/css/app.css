@@ -220,3 +220,26 @@ button { font: inherit; color: inherit; }
 .overlay.viewer img { max-width: 100%; max-height: 82vh; object-fit: contain; border-radius: 8px; }
 .viewer-cap { color: #eee; font-size: 15px; margin-top: 10px; text-align: center; }
 .viewer-close { position: absolute; top: calc(var(--safe-top) + 10px); right: 12px; background: rgba(255,255,255,.15); color: #fff; border: 0; border-radius: 50%; width: 40px; height: 40px; font-size: 18px; }
+
+/* ---------- check-ins, windows, solunar, recap, settings, big text ---------- */
+.gear { background: none; border: 0; color: #e8dfc4; width: 36px; height: 36px; display: grid; place-items: center; padding: 0; }
+.gear svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.checkin-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; border-top: 1px solid var(--paper-2); padding: 9px 0; font-size: 15px; }
+.checkin-row:first-of-type { border-top: 0; }
+.rank .here { color: var(--rust); font-size: 12px; font-weight: 600; }
+.stand-pin.occupied { box-shadow: 0 0 0 3px #e0a030, 0 1px 4px rgba(0,0,0,.5); }
+.win-row { display: grid; grid-template-columns: 26px 1fr; gap: 8px; align-items: start; padding: 7px 0; border-top: 1px solid var(--paper-2); font-size: 14px; }
+.win-row:first-of-type { border-top: 0; }
+.win { display: inline-block; margin: 3px 4px 0 0; padding: 2px 8px; border-radius: 999px; background: #dfe8d2; color: var(--forest); font-size: 12.5px; font-weight: 600; }
+.win.strong { background: var(--good); color: #fff; }
+.solunar { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.sol { font-size: 12.5px; padding: 3px 9px; border-radius: 999px; background: var(--paper-2); }
+.sol.major { background: #e6dcc0; }
+.sol.now { background: var(--rust); color: #fff; }
+.recap-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 8px 0; text-align: center; }
+.recap-stats div { background: var(--paper-2); border-radius: 12px; padding: 8px 4px; }
+.recap-stats b { display: block; font-family: var(--serif); font-size: 24px; color: var(--forest); }
+.recap-stats span { font-size: 11px; text-transform: uppercase; letter-spacing: .4px; color: var(--ink-3); }
+.recap-harvest { display: grid; grid-template-columns: 72px 1fr; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--paper-2); }
+.recap-photo img { width: 72px; height: 72px; object-fit: cover; border-radius: 10px; }
+html.big-text .view:not(.view-full), html.big-text .overlay:not(.transparent), html.big-text .tabbar, html.big-text .map-wind, html.big-text .route-card { zoom: 1.18; }

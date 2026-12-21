@@ -5,6 +5,7 @@
 <body>
 <h1>Unit tests</h1>
 <pre id="out"></pre>
+<script src="../vendor/suncalc/suncalc.js"></script>
 <script type="module">
 import * as W from '../js/wind.js';
 const out = document.getElementById('out'); let pass = 0, fail = 0;
@@ -107,6 +108,26 @@ const Gt = RT.loadGrid(makeGrid(200, 200, 30, -97, 6, (d, w) => { for (let r = 1
 const viaTrail = RT.walkIn(Gt, stand, [gS], 0, 10);
 t('route prefers a trail over timber', viaTrail.shortest.trailM > 300 && viaTrail.shortest.timberM < 60);
 t('fmtDist yards / miles', RT.fmtDist(450) === '490 yd' && RT.fmtDist(1609.34) === '1.0 mi');
+
+// --- best-wind windows
+const H0 = Date.UTC(2026, 11, 26, 12);
+const hrs = [0, 0, 0, 90, 90, 0, 0, 180].map((d, i) => ({ t: H0 + i * 3600e3, windFrom: d, windMph: 8 }));
+const wst = { kind: 'stand', good: [0], bad: [4] };
+const ww = W.goodWindows(wst, hrs, { from: H0, hours: 24 });
+t('good-wind hours merge into windows', ww.length === 2 && ww[0].start === H0 && ww[0].end === H0 + 3 * 3600e3 && ww[1].start === H0 + 5 * 3600e3);
+t('windows end an hour after the last good hour', ww[1].end === H0 + 7 * 3600e3);
+t('windows respect legal light', W.goodWindows(wst, hrs, { from: H0, hours: 24, inLight: (x) => x >= H0 + 5 * 3600e3 }).length === 1);
+t('unset stand has no windows', W.goodWindows({ kind: 'stand', good: [], bad: [] }, hrs, { from: H0 }).length === 0);
+t('next-to-good counts but is not strong', (() => { const w = W.goodWindows({ kind: 'stand', good: [1], bad: [] }, hrs.slice(0, 3), { from: H0 }); return w.length === 1 && !w[0].strong; })());
+
+// --- solunar
+const AS = await import('../js/astro.js');
+const sol = AS.solunar(new Date(2026, 11, 21, 12), 30, -97);
+const majors = sol.filter((p) => p.kind === 'major'), minors = sol.filter((p) => p.kind === 'minor');
+t('solunar has 1-2 majors and 1-2 minors', majors.length >= 1 && majors.length <= 2 && minors.length >= 1 && minors.length <= 2);
+t('majors last 2 h, minors 1 h', majors.every((p) => p.end - p.start === 2 * 3600e3) && minors.every((p) => p.end - p.start === 3600e3));
+t('overhead and underfoot ~12.4 h apart', majors.length < 2 || Math.abs(Math.abs(majors[1].center - majors[0].center) / 3600e3 - 12.4) < 1.2);
+t('moon is high at "overhead"', (() => { const o = sol.find((p) => p.label === 'Moon overhead'); return !o || window.SunCalc.getMoonPosition(o.center, 30, -97).altitude > 0.5; })());
 
 out.innerHTML += `\n${pass} passed, ${fail} failed`;
 document.title = fail ? `FAIL ${fail}` : `PASS ${pass}`;

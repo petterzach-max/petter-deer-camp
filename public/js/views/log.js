@@ -32,7 +32,11 @@ export function mount(root, c) {
 }
 
 export function show(params = {}) {
-  if (params.standId != null) { form.standId = params.standId; render(); el.scrollTop = 0; }
+  if (params.standId == null) return;
+  form.standId = params.standId;
+  if (params.hunter) form.hunter = params.hunter;
+  if (params.start) { form.start = new Date(params.start); form.end = new Date(); form.which = form.start.getHours() < 12 ? 'morning' : 'evening'; }
+  render(); el.scrollTop = 0;
 }
 
 function render() {

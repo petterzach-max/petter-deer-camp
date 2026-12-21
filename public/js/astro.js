@@ -52,3 +52,26 @@ export function sitTimes(now, lat, lon) {
 }
 
 export const fmtTime = (d) => (d ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '—');
+
+/**
+ * Solunar periods for one calendar day: majors (moon overhead / underfoot, +-1 h) and
+ * minors (moonrise / moonset, +-30 min). Moon transit is found by sampling altitude every 5 minutes.
+ */
+export function solunar(date, lat, lon) {
+  const day = new Date(date); day.setHours(0, 0, 0, 0);
+  const t0 = day.getTime(), STEP = 5 * 60e3, N = (24 * 60) / 5;
+  let hi = { a: -Infinity, i: -1 }, lo = { a: Infinity, i: -1 };
+  for (let i = 0; i <= N; i++) {
+    const a = SC().getMoonPosition(new Date(t0 + i * STEP), lat, lon).altitude;
+    if (a > hi.a) hi = { a, i };
+    if (a < lo.a) lo = { a, i };
+  }
+  const at = (i) => new Date(t0 + i * STEP), periods = [];
+  const add = (center, halfMin, kind, label) => periods.push({ kind, label, center, start: new Date(center.getTime() - halfMin * 60e3), end: new Date(center.getTime() + halfMin * 60e3) });
+  if (hi.i > 0 && hi.i < N) add(at(hi.i), 60, 'major', 'Moon overhead');   // edges mean the transit falls on another day
+  if (lo.i > 0 && lo.i < N) add(at(lo.i), 60, 'major', 'Moon underfoot');
+  const mt = SC().getMoonTimes(day, lat, lon);
+  if (mt.rise) add(mt.rise, 30, 'minor', 'Moonrise');
+  if (mt.set) add(mt.set, 30, 'minor', 'Moonset');
+  return periods.sort((a, b) => a.center - b.center);
+}

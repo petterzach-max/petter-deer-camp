@@ -112,6 +112,17 @@ create table if not exists worker_runs (
   message text
 );
 
+create table if not exists checkins (     -- "who's sitting where"
+  id bigserial primary key,
+  client_id uuid unique not null,
+  hunter text not null,
+  stand_id int references stands(id),
+  started_at timestamptz not null default now(),
+  ended_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create index if not exists checkins_open_idx on checkins (started_at) where ended_at is null;
+
 -- ---------- Row Level Security: allow-listed camp account(s) only ----------
 -- Being "signed in" is not enough: a stranger could sign up on the project. Only emails listed here get in.
 create table if not exists camp_members (email text primary key);
@@ -125,7 +136,7 @@ $$;
 do $$
 declare t text;
 begin
-  foreach t in array array['stands','gates','property','sits','cameras','camera_placements','photos','push_subscriptions','worker_runs'] loop
+  foreach t in array array['stands','gates','property','sits','checkins','cameras','camera_placements','photos','push_subscriptions','worker_runs'] loop
     execute format('alter table %I enable row level security', t);
     execute format('drop policy if exists camp_rw on %I', t);
     execute format('create policy camp_rw on %I for all to authenticated using (is_camp_member()) with check (is_camp_member())', t);

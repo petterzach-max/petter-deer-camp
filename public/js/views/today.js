@@ -1,9 +1,10 @@
 // Today: current wind, pressure trend, sun/moon, and morning + evening stand rankings side by side.
-import { rankStands, label16, downwindBearing, CALM_MPH } from '../wind.js';
+import { rankStands, label16, downwindBearing, CALM_MPH, goodWindows, SECTORS } from '../wind.js';
 import { at, pressureTrend, hpaToInHg } from '../weather.js';
-import { sunDay, moon, sitTimes, fmtTime } from '../astro.js';
+import { sunDay, moon, sitTimes, fmtTime, solunar } from '../astro.js';
 import { esc, shortName, STATUS_LABEL, windDial, windArrow } from '../ui.js';
 import { loadGrid, walkIn, fmtDist } from '../routes.js';
+import { openCheckin } from './checkin.js';
 
 let grid = null, gridSrc = null;
 
@@ -13,7 +14,16 @@ export function mount(root, c) {
   el = root; ctx = c;
   ctx.bus.addEventListener('forecast', render);
   ctx.bus.addEventListener('camp-changed', render);
-  el.addEventListener('click', (e) => {
+  ctx.bus.addEventListener('checkins', render);
+  el.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-action="checkin"]')) return openCheckin(ctx);
+    const out = e.target.closest('[data-checkout]');
+    if (out) {
+      const c = (ctx.checkins || []).find((x) => x.client_id === out.dataset.checkout);
+      await ctx.data.checkOut(out.dataset.checkout); ctx.refreshCheckins();
+      if (c && out.hasAttribute('data-log')) ctx.go('log', { standId: c.stand_id, start: c.started_at, hunter: c.hunter });
+      return;
+    }
     const go = e.target.closest('[data-route]');
     if (go) { ctx.go('map', { routeTo: +go.dataset.route, when: go.dataset.when }); return; }
     const li = e.target.closest('.rank li'); if (li) { li.classList.toggle('open'); if (li.classList.contains('open')) routeHint(li); }
@@ -43,8 +53,8 @@ function rankList(h, which) {
   ].filter(([, g]) => g.length);
   return groups.map(([label, g]) => `<div class="group-label">${label}</div><ul class="rank">${g.map((r) => `
       <li data-stand="${r.stand.id}" data-when="${which}"><button type="button" aria-label="${esc(r.stand.name)}: ${STATUS_LABEL[r.status]}">
-        <span class="num s-${r.status}">${r.stand.number}</span><span class="nm">${esc(shortName(r.stand.name))}</span>
-        <span class="why">${esc(r.reason)}<span class="route-hint"></span></span></button></li>`).join('')}</ul>`).join('');
+        <span class="num s-${r.status}">${r.stand.number}</span><span class="nm">${esc(shortName(r.stand.name))}${occupant(r.stand.id) ? ` <span class="here">· ${esc(occupant(r.stand.id))}</span>` : ''}</span>
+        <span class="why">${esc(r.reason)}${r.stand.notes ? `<br><i>Note: ${esc(r.stand.notes)}</i>` : ''}<span class="route-hint"></span></span></button></li>`).join('')}</ul>`).join('');
 }
 
 function render() {
@@ -98,6 +108,7 @@ function render() {
     ${setupNeeded ? `<div class="card" style="border-color:var(--rust)"><h2>Welcome, ${esc(window.CAMP_CONFIG.hunterGreeting)}</h2>
       <p class="small muted">Tell the app which winds are good for each stand, and it will rank them for every sit.</p>
       <button class="btn block" data-action="setup">Set up my stands</button></div>` : ''}
+    ${campCard()}
     ${nowCard}
     <div class="sits">${sitCol('Morning sit', sits.morning, 'morning')}${sitCol('Evening sit', sits.evening, 'evening')}</div>
     <div class="card" style="margin-top:12px">
@@ -111,8 +122,10 @@ function render() {
         <div class="small">${moonIcon(mn.phase)} <b>${mn.name}</b> · ${Math.round(mn.fraction * 100)}% lit</div>
         <div class="small muted">Rise ${fmtTime(mn.rise)} · Set ${fmtTime(mn.set)}</div>
       </div>
+      ${solunarLine(now, lat, lon)}
       <p class="disclaimer">Shooting hours shown as ½ hour before sunrise to ½ hour after sunset (TPWD Outdoor Annual 2026–27). Always check current TPWD regulations.</p>
     </div>
+    ${windowsCard(now)}
     ${hourStrip}
     <p class="tiny" style="text-align:center">Rankings come only from the winds you set for each stand. Tap a stand to see why.</p>`;
 }
@@ -136,4 +149,63 @@ function routeHint(li) {
   const m = r.windSmart || r.shortest;
   box.dataset.done = '1';
   box.innerHTML = `<br><b>Walk in from ${esc(m.gate.name)}</b> · ${fmtDist(m.lengthM)}${m.exposedM > 25 ? ' (no fully clean approach)' : ''} <span class="link" role="link" data-route="${stand.id}" data-when="${li.dataset.when}">Map ›</span>`;
+}
+
+const occupant = (standId) => (ctx.checkins || []).filter((c) => c.stand_id === standId).map((c) => c.hunter).join(', ');
+
+/** Who's sitting where right now. */
+function campCard() {
+  const list = ctx.checkins || [];
+  const byId = new Map(ctx.camp.stands.map((s) => [s.id, s]));
+  return `<div class="card">
+    <div class="spread"><h2>At camp now</h2><button class="btn" style="min-height:38px;font-size:15px;padding:0 14px" data-action="checkin">Check in</button></div>
+    ${list.length ? list.map((c) => `<div class="checkin-row">
+        <div><b>${esc(c.hunter)}</b> · ${esc(shortName(byId.get(c.stand_id)?.name || 'Stand'))}<br><span class="tiny">since ${fmtTime(new Date(c.started_at))}${c.pending ? ' · waiting for signal' : ''}</span></div>
+        <div class="row" style="gap:6px"><button class="btn secondary" style="min-height:36px;font-size:13px;padding:0 10px" data-checkout="${esc(c.client_id)}">Done</button>
+        <button class="btn" style="min-height:36px;font-size:13px;padding:0 10px" data-checkout="${esc(c.client_id)}" data-log>Done + log</button></div>
+      </div>`).join('') : '<p class="small muted" style="margin:6px 0 0">Nobody is checked in to a stand.</p>'}
+  </div>`;
+}
+
+const hourFmt = (d) => d.toLocaleTimeString([], { hour: 'numeric', minute: d.getMinutes() ? '2-digit' : undefined }).replace(':00', '').toLowerCase();
+const dayFmt = (d) => {
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const days = Math.round((new Date(d).setHours(0, 0, 0, 0) - today) / 864e5);
+  return days === 0 ? 'Today' : days === 1 ? 'Tmrw' : d.toLocaleDateString([], { weekday: 'short' });
+};
+
+/** For each stand, the hours in the next 2 days (legal light only) when its wind is good. */
+function windowsCard(now) {
+  if (!ctx.forecast) return '';
+  const stands = ctx.camp.stands.filter((s) => s.kind === 'stand' && (s.good?.length || s.bad?.length));
+  if (!stands.length) return '';
+  const light = new Map();
+  const inLight = (t) => {
+    const d = new Date(t), k = d.toDateString();
+    if (!light.has(k)) light.set(k, sunDay(d, ctx.center.lat, ctx.center.lon));
+    const s = light.get(k);
+    return t + 3600e3 > s.legalStart.getTime() && t < s.legalEnd.getTime();
+  };
+  const lightOf = (t) => { inLight(t); return light.get(new Date(t).toDateString()); };
+  const clamp = (w) => { // forecast hours are whole hours; trim each window to that day's legal light
+    const s = lightOf(w.start);
+    return { ...w, start: Math.max(w.start, s.legalStart.getTime(), now.getTime()), end: Math.min(w.end, s.legalEnd.getTime()) };
+  };
+  const rows = stands.map((s) => ({ s, w: goodWindows(s, ctx.forecast.hourly, { from: now.getTime(), hours: 48, inLight }).map(clamp).filter((w) => w.end - w.start >= 20 * 60e3) }));
+  const withW = rows.filter((r) => r.w.length).sort((a, b) => a.w[0].start - b.w[0].start);
+  const none = rows.filter((r) => !r.w.length);
+  return `<div class="card"><h3>Good-wind windows · next 2 days</h3>
+    ${withW.map(({ s, w }) => `<div class="win-row"><span class="num s-good" style="flex:none">${s.number}</span>
+      <div><b>${esc(shortName(s.name))}</b><br>${w.slice(0, 3).map((x) => `<span class="win ${x.strong ? 'strong' : ''}">${dayFmt(new Date(x.start))} ${hourFmt(new Date(x.start))}–${hourFmt(new Date(x.end))}</span>`).join(' ')}</div></div>`).join('')}
+    ${none.length ? `<p class="tiny" style="margin-top:8px">No good wind forecast for: ${none.map((r) => esc(shortName(r.s.name))).join(', ')}.</p>` : ''}
+    <p class="tiny">Dark green = one of your good winds; light = next to one. Shooting light only.</p></div>`;
+}
+
+function solunarLine(now, lat, lon) {
+  const ps = solunar(now, lat, lon);
+  if (!ps.length) return '';
+  const nowT = now.getTime();
+  return `<div class="solunar">${ps.map((p) => `<span class="sol ${p.kind}${nowT >= p.start && nowT <= p.end ? ' now' : ''}" title="${esc(p.label)}">
+    <b>${p.kind === 'major' ? 'Major' : 'Minor'}</b> ${fmtTime(p.start)}–${fmtTime(p.end)}</span>`).join('')}</div>
+    <div class="tiny">Solunar feeding periods: majors when the moon is overhead or underfoot, minors at moonrise and moonset.</div>`;
 }

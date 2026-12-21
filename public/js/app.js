@@ -8,12 +8,13 @@ import * as camera from './views/camera.js';
 import * as log from './views/log.js';
 import * as patterns from './views/patterns.js';
 import { openSetup } from './views/setup.js';
+import { openSettings, applyTextSize } from './views/settings.js';
 
 const VIEWS = { today, map: mapView, camera, log, patterns };
 const WELCOMED_KEY = 'camp.welcomed.v1'; // device-local on purpose: the camp account is shared
 const mounted = new Set();
 const bus = new EventTarget();
-const ctx = { bus, data, camp: null, forecast: undefined, center: null, introRunning: false, go, openSetup: () => openSetup(ctx), refreshForecast };
+const ctx = { bus, data, camp: null, forecast: undefined, center: null, introRunning: false, checkins: [], go, openSetup: () => openSetup(ctx), refreshForecast, refreshCheckins };
 window.__camp = ctx; // used by map popups
 
 function go(tab, params = {}) {
@@ -41,6 +42,11 @@ async function refreshForecast(force = false) {
   try { ctx.forecast = await getForecast(ctx.center.lat, ctx.center.lon, { force }); }
   catch (e) { console.warn(e); ctx.forecast = null; }
   setStatus(); bus.dispatchEvent(new Event('forecast'));
+}
+
+async function refreshCheckins() {
+  try { ctx.checkins = await data.listCheckins(); } catch (e) { console.warn(e); }
+  bus.dispatchEvent(new Event('checkins'));
 }
 
 function centerOf(camp) {
@@ -88,7 +94,9 @@ async function welcome() {
 }
 
 async function start() {
+  applyTextSize();
   document.querySelector('.tabbar').addEventListener('click', (e) => { const b = e.target.closest('button[data-tab]'); if (b) go(b.dataset.tab); });
+  document.getElementById('settings-btn').addEventListener('click', () => ctx.camp && openSettings(ctx));
   await data.init();
   if (!(await data.isSignedIn())) await loginScreen();
   try { ctx.camp = await data.loadCamp(); }
@@ -99,11 +107,13 @@ async function start() {
   ctx.center = centerOf(ctx.camp);
   setStatus();
   refreshForecast();
+  refreshCheckins();
   if (!localStorage.getItem(WELCOMED_KEY)) await welcome();
   else go((location.hash || '#today').slice(1));
 
   // keep things fresh and flush offline saves when signal returns
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { refreshForecast(); data.flushOutbox().then(setStatus); } });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { refreshForecast(); refreshCheckins(); data.flushOutbox().then(setStatus); } });
+  setInterval(() => { if (document.visibilityState === 'visible') refreshCheckins(); }, 60 * 1000);
   window.addEventListener('online', () => data.flushOutbox().then((n) => { if (n) toast(`Synced ${n} saved item${n > 1 ? 's' : ''}`); setStatus(); }));
   setInterval(() => refreshForecast(), 30 * 60 * 1000);
 

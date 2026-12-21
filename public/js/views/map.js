@@ -67,6 +67,8 @@ export function mount(root, c) {
   layers.stands = L.layerGroup().addTo(map);
   layers.me = L.layerGroup().addTo(map);
   ctx.showRoute = showRoute;
+  ctx.editNotes = editNotes;
+  ctx.checkInHere = (id) => import('./checkin.js').then((m) => m.openCheckin(ctx, { standId: id }));
 
   el.querySelector('.seg').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-when]'); if (!b) return;
@@ -88,6 +90,7 @@ export function mount(root, c) {
 
   ctx.bus.addEventListener('forecast', () => { drawWind(); if (routeStandId != null) showRoute(routeStandId, { fit: false }); });
   ctx.bus.addEventListener('camp-changed', () => { drawStatic(); drawStands(); drawWind(); });
+  ctx.bus.addEventListener('checkins', () => { if (!ctx.introRunning) drawStands(); });
   drawStatic();
 }
 
@@ -132,9 +135,12 @@ function windFor(w) {
   return { h: at(fc, s.t.getTime()), label: `${w === 'morning' ? 'Morning' : 'Evening'} · ${s.day} ${fmtTime(s.t)}` };
 }
 
+const occupants = (id) => (ctx.checkins || []).filter((c) => c.stand_id === id).map((c) => c.hunter);
+
 function pinHtml(s, status, animate) {
   const bg = s.kind === 'stand' ? STATUS_COLOR[status] || STATUS_COLOR.unset : '';
-  return `<div class="stand-pin ${s.kind === 'stand' ? '' : 'camp'} ${animate ? 'pop-in' : ''}" style="${bg ? `background:${bg}` : ''}">${s.number}</div>`;
+  const occ = occupants(s.id).length ? ' occupied' : '';
+  return `<div class="stand-pin ${s.kind === 'stand' ? '' : 'camp'}${occ} ${animate ? 'pop-in' : ''}" style="${bg ? `background:${bg}` : ''}">${s.number}</div>`;
 }
 
 export function drawStands({ animateDelay = 0 } = {}) {
@@ -146,7 +152,7 @@ export function drawStands({ animateDelay = 0 } = {}) {
       const m = L.marker([s.lat, s.lon], {
         draggable: editing, autoPan: true,
         icon: L.divIcon({ className: '', html: pinHtml(s, sc.status, animateDelay > 0), iconSize: [30, 30], iconAnchor: [15, 15] }),
-      }).bindTooltip(esc(shortName(s.name)), { permanent: true, direction: 'right', className: 'stand-label', offset: [12, 0] });
+      }).bindTooltip(esc(shortName(s.name)) + (occupants(s.id).length ? ` · ${esc(occupants(s.id).join(', '))}` : ''), { permanent: true, direction: 'right', className: 'stand-label', offset: [12, 0] });
       m.bindPopup(() => popupHtml(s));
       m.on('dragend', async () => {
         const p = m.getLatLng(); s.lat = +p.lat.toFixed(6); s.lon = +p.lng.toFixed(6);
@@ -164,6 +170,11 @@ function popupHtml(s) {
   const sc = wf?.h ? scoreStand(s, wf.h.windFrom, wf.h.windMph) : null;
   return `<h3>${s.number}. ${esc(s.name)}</h3>
     ${sc ? `<div><span class="chip" style="background:${STATUS_COLOR[sc.status]}">${STATUS_LABEL[sc.status]}</span> <span class="small muted">${esc(wf.label)}</span></div><p class="small" style="margin:6px 0">${esc(sc.reason)}</p>` : ''}
+    ${occupants(s.id).length ? `<p class="small c-risky" style="margin:4px 0">${esc(occupants(s.id).join(', '))} checked in here</p>` : ''}
+    <p class="small" style="margin:4px 0">${s.notes ? `<i>${esc(s.notes)}</i> ` : ''}<span class="link" style="font-size:13px" onclick="window.__camp.editNotes(${s.id})">${s.notes ? 'Edit note' : '+ Add a note'}</span></p>
+    <div class="row" style="gap:6px;margin-bottom:6px">
+      <button class="btn secondary" style="min-height:40px;font-size:14px;flex:1;padding:0 8px" onclick="window.__camp.checkInHere(${s.id})">Check in here</button>
+    </div>
     <div class="row" style="gap:6px">
       <button class="btn secondary" style="min-height:40px;font-size:14px;flex:1;padding:0 8px" onclick="window.__camp.showRoute(${s.id})">Walk-in route</button>
       <button class="btn" style="min-height:40px;font-size:14px;flex:1;padding:0 8px" onclick="window.__camp.go('log',{standId:${s.id}})">Log a sit</button>
@@ -255,4 +266,27 @@ export function showRoute(standId, { fit = true } = {}) {
     ${r.windSmart ? `<div class="route-line"><i class="dash"></i><div><b>Shortest: from ${esc(r.shortest.gate.name)}</b> · ${fmtDist(r.shortest.lengthM)}<br><span class="small muted">${scentNote(r.shortest)}</span></div></div>` : ''}
     <div class="tiny" style="margin-top:6px">Follows open ground and avoids timber and creek crossings, based on aerial imagery. You know the real trails.</div>`;
   if (fit) map.fitBounds(L.latLngBounds([...main.coords, ...(r.windSmart ? r.shortest.coords : [])]).pad(0.2), { paddingBottomRight: [50, 190], paddingTopLeft: [0, 50] });
+}
+
+// ---------- stand notes ----------
+function editNotes(standId) {
+  const s = ctx.camp.stands.find((x) => x.id === standId); if (!s) return;
+  map.closePopup();
+  const ov = document.getElementById('overlay');
+  const close = () => { ov.hidden = true; ov.innerHTML = ''; ov.onclick = null; };
+  ov.className = 'overlay'; ov.hidden = false;
+  ov.innerHTML = `<div class="setup fade-in">
+    <div class="step">Stand note</div><h1>${s.number}. ${esc(s.name)}</h1>
+    <p class="small muted">Anything worth remembering: ladder needs a new strap, feeder filled Dec 20, shoot east only…</p>
+    <textarea class="note-in" rows="5" maxlength="500" style="width:100%;font:inherit;font-size:17px;padding:12px;border-radius:12px;border:1px solid var(--line)">${esc(s.notes || '')}</textarea>
+    <div class="setup-nav"><button class="btn secondary" data-x>Cancel</button><button class="btn" data-save>Save note</button></div></div>`;
+  ov.onclick = async (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.hasAttribute('data-x')) return close();
+    if (b.hasAttribute('data-save')) {
+      s.notes = ov.querySelector('.note-in').value.trim() || null;
+      await ctx.data.saveStand(s); close(); toast('Note saved');
+      ctx.bus.dispatchEvent(new Event('camp-changed'));
+    }
+  };
 }

@@ -6,13 +6,15 @@
 const cfg = window.CAMP_CONFIG;
 const LS = {
   camp: 'camp.cache.v1', edits: 'camp.local.edits.v1', settings: 'camp.local.settings.v1',
-  sits: 'camp.local.sits.v1', queue: 'camp.outbox.v1',
+  sits: 'camp.local.sits.v1', queue: 'camp.outbox.v1', checkins: 'camp.local.checkins.v1',
 };
 const read = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const write = (k, v) => localStorage.setItem(k, JSON.stringify(v));
 
 let sb = null;
-export const mode = () => (cfg.supabaseUrl && cfg.supabaseAnonKey ? 'supabase' : 'local');
+// ?local=1 on localhost runs against the private dev files instead of Supabase (development only).
+const devLocal = ['localhost', '127.0.0.1'].includes(location.hostname) && new URLSearchParams(location.search).has('local');
+export const mode = () => (!devLocal && cfg.supabaseUrl && cfg.supabaseAnonKey ? 'supabase' : 'local');
 
 export async function init() {
   if (mode() === 'supabase') {
@@ -87,14 +89,14 @@ export async function loadCamp() {
 }
 
 export async function saveStand(stand) {
-  const patch = { lat: stand.lat, lon: stand.lon, good: stand.good, bad: stand.bad };
+  const patch = { lat: stand.lat, lon: stand.lon, good: stand.good, bad: stand.bad, notes: stand.notes ?? null };
   const cache = read(LS.camp, null);
   if (cache) { cache.stands = cache.stands.map((s) => (s.id === stand.id ? { ...s, ...patch } : s)); write(LS.camp, cache); }
   if (mode() === 'local') {
     const edits = read(LS.edits, {}); edits[stand.id] = { ...(edits[stand.id] || {}), ...patch }; write(LS.edits, edits);
     return;
   }
-  await queueOrRun({ op: 'stand', id: stand.id, row: { lat: stand.lat, lon: stand.lon, good_wind_sectors: stand.good, bad_wind_sectors: stand.bad } });
+  await queueOrRun({ op: 'stand', id: stand.id, row: { lat: stand.lat, lon: stand.lon, good_wind_sectors: stand.good, bad_wind_sectors: stand.bad, notes: stand.notes ?? null } });
 }
 
 export async function saveSettings(patch) {
@@ -125,6 +127,40 @@ export async function listSits(limit = 200) {
   } catch {
     return read(LS.sits, []).slice(0, limit);
   }
+}
+
+// ---------- check-ins: who's sitting where ----------
+
+const CHECKIN_MAX_H = 14; // a check-in older than this is treated as forgotten
+
+export async function listCheckins() {
+  const since = Date.now() - CHECKIN_MAX_H * 3600e3;
+  const fresh = (c) => !c.ended_at && Date.parse(c.started_at) > since;
+  if (mode() === 'local') return read(LS.checkins, []).filter(fresh);
+  try {
+    const { data, error } = await sb.from('checkins').select('*').is('ended_at', null)
+      .gt('started_at', new Date(since).toISOString()).order('started_at');
+    if (error) throw error;
+    write(LS.checkins, data);
+    return data;
+  } catch { return read(LS.checkins, []).filter(fresh); }
+}
+
+export async function checkIn(hunter, standId) {
+  const row = { client_id: crypto.randomUUID(), hunter, stand_id: standId, started_at: new Date().toISOString() };
+  const all = read(LS.checkins, []).filter((c) => !(c.hunter === hunter && !c.ended_at)); // one stand per hunter
+  all.push(row); write(LS.checkins, all);
+  if (mode() === 'supabase') {
+    await queueOrRun({ op: 'checkout-hunter', hunter, at: row.started_at });
+    await queueOrRun({ op: 'checkin', row });
+  }
+  return row;
+}
+
+export async function checkOut(clientId) {
+  const at = new Date().toISOString();
+  write(LS.checkins, read(LS.checkins, []).map((c) => (c.client_id === clientId ? { ...c, ended_at: at } : c)));
+  if (mode() === 'supabase') await queueOrRun({ op: 'checkout', client_id: clientId, at });
 }
 
 // ---------- photos (private storage bucket) ----------
@@ -165,6 +201,9 @@ async function run(item) {
   if (item.op === 'sit') r = await sb.from('sits').upsert(item.row, { onConflict: 'client_id', ignoreDuplicates: true });
   else if (item.op === 'stand') r = await sb.from('stands').update(item.row).eq('id', item.id);
   else if (item.op === 'settings') r = await sb.from('property').update({ settings: item.row }).eq('id', 1);
+  else if (item.op === 'checkin') r = await sb.from('checkins').upsert(item.row, { onConflict: 'client_id', ignoreDuplicates: true });
+  else if (item.op === 'checkout') r = await sb.from('checkins').update({ ended_at: item.at }).eq('client_id', item.client_id);
+  else if (item.op === 'checkout-hunter') r = await sb.from('checkins').update({ ended_at: item.at }).eq('hunter', item.hunter).is('ended_at', null);
   if (r?.error) throw r.error;
 }
 

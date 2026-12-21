@@ -91,3 +91,22 @@ export function angleDiff(a, b) {
   const d = Math.abs(norm360(a) - norm360(b));
   return d > 180 ? 360 - d : d;
 }
+
+/**
+ * Hours ahead when a stand's wind is good (or next to good), merged into windows.
+ * hourly: [{ t, windFrom, windMph }] (t = ms, start of hour). inLight(t) limits to legal shooting light.
+ * Returns [{ start, end, strong }] where strong = at least one hour is a marked good wind.
+ */
+export function goodWindows(stand, hourly, { from = Date.now(), hours = 48, inLight = () => true } = {}) {
+  const until = from + hours * 3600e3, out = [];
+  let cur = null;
+  for (const h of hourly || []) {
+    if (h.t < from - 3599e3 || h.t > until) continue;
+    const st = scoreStand(stand, h.windFrom, h.windMph).status;
+    if ((st === 'good' || st === 'okay') && inLight(h.t)) {
+      if (cur && h.t - cur.last <= 3600e3) { cur.last = h.t; cur.strong ||= st === 'good'; }
+      else { cur = { start: h.t, last: h.t, strong: st === 'good' }; out.push(cur); }
+    } else cur = null;
+  }
+  return out.map((w) => ({ start: w.start, end: w.last + 3600e3, strong: w.strong }));
+}
