@@ -11,9 +11,18 @@ import argparse, json, os, pathlib, sys, requests
 
 ap = argparse.ArgumentParser(); ap.add_argument("--photos"); ap.add_argument("--data", default="private/camp.geojson")
 args = ap.parse_args()
-URL, KEY = os.environ.get("SUPABASE_URL", "").rstrip("/"), os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
-if not URL or not KEY: sys.exit("Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in the environment first.")
-H = {"apikey": KEY, "Authorization": f"Bearer {KEY}", "Content-Type": "application/json"}
+# Secrets come from the environment or from private/.env (git-ignored). Never print them.
+envfile = pathlib.Path("private/.env")
+if envfile.exists():
+    for line in envfile.read_text(encoding="utf-8").splitlines():
+        if "=" in line and not line.lstrip().startswith("#"):
+            k, v = line.split("=", 1); os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
+KEY = os.environ.get("SUPABASE_SECRET_KEY") or os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
+if not URL or not KEY: sys.exit("Set SUPABASE_URL and SUPABASE_SECRET_KEY (in private/.env or the environment) first.")
+# New-style secret keys (sb_secret_...) go only in the apikey header; legacy JWT keys also go in Authorization.
+H = {"apikey": KEY, "Content-Type": "application/json"}
+if not KEY.startswith("sb_secret_"): H["Authorization"] = f"Bearer {KEY}"
 
 def rest(method, path, **kw):
     r = requests.request(method, f"{URL}/rest/v1/{path}", headers={**H, **kw.pop("headers", {})}, timeout=60, **kw)
@@ -49,7 +58,7 @@ if args.photos:
     for i, fp in enumerate(sorted(pathlib.Path(args.photos).glob("*.jp*g"))):
         path = f"demo/{i:02d}{fp.suffix.lower()}"
         r = requests.post(f"{URL}/storage/v1/object/camp-private/{path}", data=fp.read_bytes(), timeout=120,
-                          headers={"apikey": KEY, "Authorization": f"Bearer {KEY}", "Content-Type": "image/jpeg", "x-upsert": "true"})
+                          headers={**{k: v for k, v in H.items() if k != "Content-Type"}, "Content-Type": "image/jpeg", "x-upsert": "true"})
         if r.status_code >= 300: sys.exit(f"upload {fp.name}: {r.status_code} {r.text}")
         demo.append({"path": path, "caption": fp.stem.replace("_", " ").replace("-", " ")})
     settings["demoPhotos"] = demo
