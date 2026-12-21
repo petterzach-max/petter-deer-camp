@@ -243,3 +243,29 @@ button { font: inherit; color: inherit; }
 .recap-harvest { display: grid; grid-template-columns: 72px 1fr; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--paper-2); }
 .recap-photo img { width: 72px; height: 72px; object-fit: cover; border-radius: 10px; }
 html.big-text .view:not(.view-full), html.big-text .overlay:not(.transparent), html.big-text .tabbar, html.big-text .map-wind, html.big-text .route-card { zoom: 1.18; }
+
+/* ---------- camp board, week outlook ---------- */
+.board-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 0; border-top: 1px solid var(--paper-2); font-size: 15px; }
+.board-row:first-of-type { border-top: 0; }
+.board-row label { display: flex; gap: 10px; align-items: center; flex: 1; }
+.board-row input { width: 22px; height: 22px; accent-color: var(--forest); flex: none; }
+.board-row.done span { text-decoration: line-through; color: var(--ink-3); }
+.board-add input { flex: 1; font-size: 16px; padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: #fff; min-width: 0; }
+.day-row { padding: 8px 0; border-top: 1px solid var(--paper-2); }
+.day-row:first-of-type { border-top: 0; }
+.day-row.best b { color: var(--good); }
+.pill { display: inline-block; padding: 1px 8px; border-radius: 999px; background: var(--paper-2); font-weight: 600; font-size: 12.5px; }
+.day-row.best .pill { background: #dfe8d2; color: var(--forest); }
+
+/* ---------- deer sign, blood trail ---------- */
+.sign-pin { width: 22px; height: 22px; border-radius: 50%; border: 2px solid #fff; color: #fff; font-weight: 700; font-size: 11px; display: inline-grid; place-items: center; box-shadow: 0 1px 3px rgba(0,0,0,.5); }
+.pick .sign-pin { width: 26px; height: 26px; font-size: 13px; }
+.field-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; background: var(--forest); }
+.track-panel { position: absolute; z-index: 680; left: 10px; right: 10px; bottom: 14px; background: rgba(251,247,236,.98); border-radius: 14px; padding: 10px 12px; box-shadow: 0 2px 12px rgba(0,0,0,.35); font-size: 15px; }
+.track-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.track-btns .btn { flex: 1 1 auto; min-height: 46px; font-size: 15px; padding: 0 12px; }
+.btn.blood { background: #a11; border-color: #a11; }
+.trk-pin { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 14px; border: 2px solid #fff; box-shadow: 0 1px 3px rgba(0,0,0,.5); }
+.trk-pin.shot { background: #2f4b30; } .trk-pin.hit { background: #a11; } .trk-pin.end { background: #6b1d1d; }
+.pop-photo { display: block; width: 100%; max-width: 220px; border-radius: 8px; margin: 6px 0; }
+.map-fab .fab[data-act="track"] { color: #a11; }

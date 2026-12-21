@@ -163,6 +163,43 @@ export async function checkOut(clientId) {
   if (mode() === 'supabase') await queueOrRun({ op: 'checkout', client_id: clientId, at });
 }
 
+// ---------- shared lists: camp board, deer sign, blood trails ----------
+// Each row has a client_id made on the phone, so saves work offline and sync later without duplicates.
+
+const TABLES = { board: 'board_items', sign: 'sign_marks', tracks: 'tracks' };
+const lsKey = (kind) => `camp.local.${kind}.v1`;
+
+export async function listItems(kind, limit = 300) {
+  const local = read(lsKey(kind), []);
+  if (mode() === 'local') return local;
+  try {
+    const { data, error } = await sb.from(TABLES[kind]).select('*').order('created_at', { ascending: false }).limit(limit);
+    if (error) throw error;
+    // keep rows that only exist on this phone (not synced yet) on top
+    const pendingIds = new Set(read(LS.queue, []).filter((q) => q.table === TABLES[kind] && q.op === 'upsert').map((q) => q.row.client_id));
+    const pending = local.filter((r) => pendingIds.has(r.client_id));
+    const merged = [...pending, ...data.filter((r) => !pendingIds.has(r.client_id))];
+    write(lsKey(kind), merged);
+    return merged;
+  } catch { return local; }
+}
+
+export async function saveItem(kind, row) {
+  const full = { created_at: new Date().toISOString(), ...row, client_id: row.client_id || crypto.randomUUID() };
+  const local = read(lsKey(kind), []).filter((r) => r.client_id !== full.client_id);
+  write(lsKey(kind), [full, ...local]);
+  if (mode() === 'supabase') {
+    const { id, ...clean } = full; // let the database own the numeric id
+    await queueOrRun({ op: 'upsert', table: TABLES[kind], row: clean });
+  }
+  return full;
+}
+
+export async function deleteItem(kind, clientId) {
+  write(lsKey(kind), read(lsKey(kind), []).filter((r) => r.client_id !== clientId));
+  if (mode() === 'supabase') await queueOrRun({ op: 'delete', table: TABLES[kind], client_id: clientId });
+}
+
 // ---------- photos (private storage bucket) ----------
 
 const BUCKET = 'camp-private';
@@ -201,6 +238,8 @@ async function run(item) {
   if (item.op === 'sit') r = await sb.from('sits').upsert(item.row, { onConflict: 'client_id', ignoreDuplicates: true });
   else if (item.op === 'stand') r = await sb.from('stands').update(item.row).eq('id', item.id);
   else if (item.op === 'settings') r = await sb.from('property').update({ settings: item.row }).eq('id', 1);
+  else if (item.op === 'upsert') r = await sb.from(item.table).upsert(item.row, { onConflict: 'client_id' });
+  else if (item.op === 'delete') r = await sb.from(item.table).delete().eq('client_id', item.client_id);
   else if (item.op === 'checkin') r = await sb.from('checkins').upsert(item.row, { onConflict: 'client_id', ignoreDuplicates: true });
   else if (item.op === 'checkout') r = await sb.from('checkins').update({ ended_at: item.at }).eq('client_id', item.client_id);
   else if (item.op === 'checkout-hunter') r = await sb.from('checkins').update({ ended_at: item.at }).eq('hunter', item.hunter).is('ended_at', null);

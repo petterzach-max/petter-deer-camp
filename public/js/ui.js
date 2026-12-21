@@ -33,3 +33,24 @@ export function toast(msg, ms = 2600) {
 }
 
 export const fmtDay = (d) => d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+
+/** Downscale a photo to ~1280px JPEG so it uploads on one bar of signal (also drops GPS/EXIF). */
+export function shrinkPhoto(file, max = 1280) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, max / Math.max(img.width, img.height)), c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      c.toBlob((b) => (b ? resolve(b) : reject(new Error('photo'))), 'image/jpeg', 0.72); URL.revokeObjectURL(img.src);
+    };
+    img.onerror = reject; img.src = URL.createObjectURL(file);
+  });
+}
+
+/** Distance in meters between two [lat, lon] points. */
+export function distM(a, b) {
+  const R = 6371008.8, r = Math.PI / 180, dLat = (b[0] - a[0]) * r, dLon = (b[1] - a[1]) * r;
+  const x = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(x));
+}

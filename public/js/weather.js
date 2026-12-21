@@ -1,7 +1,7 @@
 // Forecast: Open-Meteo first (numeric wind direction + pressure), NWS hourly as fallback.
 // Both are free and need no key. Cached 30 minutes so the camp's weak signal isn't hammered.
 
-const CACHE_KEY = 'camp.forecast.v2';
+const CACHE_KEY = 'camp.forecast.v3';
 const MAX_AGE_MS = 30 * 60 * 1000;
 const DIR16 = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
 
@@ -10,7 +10,7 @@ async function openMeteo(lat, lon) {
     latitude: lat.toFixed(4), longitude: lon.toFixed(4),
     hourly: 'temperature_2m,precipitation_probability,wind_speed_10m,wind_direction_10m,wind_gusts_10m,pressure_msl,cloud_cover',
     wind_speed_unit: 'mph', temperature_unit: 'fahrenheit', timezone: 'America/Chicago',
-    past_hours: '12', forecast_days: '3', timeformat: 'unixtime',
+    past_hours: '12', forecast_days: '7', timeformat: 'unixtime',
   });
   const r = await fetch(`https://api.open-meteo.com/v1/forecast?${p}`);
   if (!r.ok) throw new Error(`Open-Meteo ${r.status}`);

@@ -129,6 +129,20 @@ t('majors last 2 h, minors 1 h', majors.every((p) => p.end - p.start === 2 * 360
 t('overhead and underfoot ~12.4 h apart', majors.length < 2 || Math.abs(Math.abs(majors[1].center - majors[0].center) / 3600e3 - 12.4) < 1.2);
 t('moon is high at "overhead"', (() => { const o = sol.find((p) => p.label === 'Moon overhead'); return !o || window.SunCalc.getMoonPosition(o.center, 30, -97).altitude > 0.5; })());
 
+// --- week outlook
+const OL = await import('../js/outlook.js');
+const day0 = new Date(2026, 11, 26, 0, 0, 0);
+const hr = []; for (let i = 0; i < 72; i++) hr.push({ t: day0.getTime() + i * 3600e3, windFrom: i < 24 ? 0 : i < 48 ? 180 : 90, windMph: 8, tempF: 40 + (i % 24), pressureHpa: i < 24 ? 1010 : 1016, pop: i === 30 ? 60 : 10 });
+const stN = [{ kind: 'stand', number: 2, good: [0], bad: [4] }, { kind: 'stand', number: 3, good: [4], bad: [] }, { kind: 'stand', number: 4, good: [], bad: [] }];
+const wk = OL.weekOutlook(stN, hr, 30, -97, { from: new Date(2026, 11, 26, 9) });
+t('outlook covers the days the forecast reaches', wk.length === 3);
+t('day 1 (N wind): north-wind stand good AM and PM', wk[0].am.length === 1 && wk[0].am[0].number === 2 && wk[0].pm.length === 1);
+t('day 2 (S wind): south-wind stand good', wk[1].am.map((s) => s.number).join() === '3');
+t('day 3 (E wind): nothing good', wk[2].am.length === 0 && wk[2].pm.length === 0);
+t('unset stands are not counted', wk[0].total === 2);
+t('pressure change and rain chance per day', Math.abs(wk[1].dPressure - 6) < 0.01 && wk[1].rain === 60);
+t('best days flagged (tie on days 1 and 2)', wk[0].best && wk[1].best && !wk[2].best);
+
 out.innerHTML += `\n${pass} passed, ${fail} failed`;
 document.title = fail ? `FAIL ${fail}` : `PASS ${pass}`;
 window.__testResult = { pass, fail };

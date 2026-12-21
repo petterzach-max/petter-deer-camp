@@ -5,6 +5,9 @@ import { sunDay, moon, sitTimes, fmtTime, solunar } from '../astro.js';
 import { esc, shortName, STATUS_LABEL, windDial, windArrow } from '../ui.js';
 import { loadGrid, walkIn, fmtDist } from '../routes.js';
 import { openCheckin } from './checkin.js';
+import { weekOutlook } from '../outlook.js';
+
+let board = [], showDone = false;
 
 let grid = null, gridSrc = null;
 
@@ -15,8 +18,27 @@ export function mount(root, c) {
   ctx.bus.addEventListener('forecast', render);
   ctx.bus.addEventListener('camp-changed', render);
   ctx.bus.addEventListener('checkins', render);
+  ctx.bus.addEventListener('board', render);
+  loadBoard();
+  el.addEventListener('change', async (e) => {
+    const cb = e.target.closest('[data-board-done]'); if (!cb) return;
+    const it = board.find((b) => b.client_id === cb.dataset.boardDone); if (!it) return;
+    await ctx.data.saveItem('board', { ...it, done: cb.checked, done_at: cb.checked ? new Date().toISOString() : null });
+    loadBoard();
+  });
+  el.addEventListener('submit', async (e) => {
+    if (!e.target.matches('.board-add')) return;
+    e.preventDefault();
+    const inp = e.target.querySelector('input'), text = inp.value.trim(); if (!text) return;
+    inp.value = '';
+    await ctx.data.saveItem('board', { text, done: false, created_by: ctx.camp.settings?.lastHunter || null });
+    loadBoard();
+  });
   el.addEventListener('click', async (e) => {
     if (e.target.closest('[data-action="checkin"]')) return openCheckin(ctx);
+    if (e.target.closest('[data-board-toggle]')) { showDone = !showDone; return render(); }
+    const del = e.target.closest('[data-board-del]');
+    if (del) { await ctx.data.deleteItem('board', del.dataset.boardDel); return loadBoard(); }
     const out = e.target.closest('[data-checkout]');
     if (out) {
       const c = (ctx.checkins || []).find((x) => x.client_id === out.dataset.checkout);
@@ -109,6 +131,7 @@ function render() {
       <p class="small muted">Tell the app which winds are good for each stand, and it will rank them for every sit.</p>
       <button class="btn block" data-action="setup">Set up my stands</button></div>` : ''}
     ${campCard()}
+    ${boardCard()}
     ${nowCard}
     <div class="sits">${sitCol('Morning sit', sits.morning, 'morning')}${sitCol('Evening sit', sits.evening, 'evening')}</div>
     <div class="card" style="margin-top:12px">
@@ -126,6 +149,7 @@ function render() {
       <p class="disclaimer">Shooting hours shown as ½ hour before sunrise to ½ hour after sunset (TPWD Outdoor Annual 2026–27). Always check current TPWD regulations.</p>
     </div>
     ${windowsCard(now)}
+    ${weekCard(now)}
     ${hourStrip}
     <p class="tiny" style="text-align:center">Rankings come only from the winds you set for each stand. Tap a stand to see why.</p>`;
 }
@@ -208,4 +232,43 @@ function solunarLine(now, lat, lon) {
   return `<div class="solunar">${ps.map((p) => `<span class="sol ${p.kind}${nowT >= p.start && nowT <= p.end ? ' now' : ''}" title="${esc(p.label)}">
     <b>${p.kind === 'major' ? 'Major' : 'Minor'}</b> ${fmtTime(p.start)}–${fmtTime(p.end)}</span>`).join('')}</div>
     <div class="tiny">Solunar feeding periods: majors when the moon is overhead or underfoot, minors at moonrise and moonset.</div>`;
+}
+
+// ---------- camp board ----------
+async function loadBoard() {
+  try { board = await ctx.data.listItems('board'); } catch (e) { console.warn(e); }
+  render();
+}
+
+function boardCard() {
+  const open = board.filter((b) => !b.done), done = board.filter((b) => b.done).sort((a, b) => Date.parse(b.done_at || 0) - Date.parse(a.done_at || 0));
+  const row = (b) => `<div class="board-row${b.done ? ' done' : ''}">
+      <label><input type="checkbox" data-board-done="${esc(b.client_id)}" ${b.done ? 'checked' : ''}><span>${esc(b.text)}${b.created_by ? ` <span class="tiny">· ${esc(b.created_by)}</span>` : ''}</span></label>
+      ${b.done ? `<button class="link" data-board-del="${esc(b.client_id)}" aria-label="Delete">✕</button>` : ''}</div>`;
+  return `<div class="card">
+    <div class="spread"><h2>Camp board</h2><span class="tiny">${open.length} to do</span></div>
+    ${open.map(row).join('') || '<p class="small muted" style="margin:4px 0">Nothing on the list.</p>'}
+    <form class="board-add row" style="margin-top:8px"><input placeholder="Add: bring corn, fix ladder…" maxlength="140" aria-label="New camp board item">
+      <button class="btn" style="min-height:42px;padding:0 14px">Add</button></form>
+    ${done.length ? `<button class="link" data-board-toggle style="font-size:13px;margin-top:6px">${showDone ? 'Hide' : 'Show'} done (${done.length})</button>${showDone ? done.slice(0, 15).map(row).join('') : ''}` : ''}
+  </div>`;
+}
+
+// ---------- best days this week ----------
+function weekCard(now) {
+  if (!ctx.forecast) return '';
+  const wk = weekOutlook(ctx.camp.stands, ctx.forecast.hourly, ctx.center.lat, ctx.center.lon, { from: now });
+  if (!wk.length) return '';
+  if (!wk[0].total) return `<div class="card"><h3>Best days this week</h3><p class="small muted">Set up your stand winds to see which days line up.</p></div>`;
+  const dayName = (d, i) => (i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }));
+  const press = (o) => (o.dPressure == null ? '' : o.dPressure >= 2 ? '↗ pressure rising' : o.dPressure <= -2 ? '↘ pressure falling' : '');
+  const names = (arr) => arr.map((s) => s.number).join(', ');
+  return `<div class="card"><h3>Best days this week</h3>
+    ${wk.map((o, i) => `<div class="day-row${o.best ? ' best' : ''}">
+      <div class="spread"><b>${dayName(o.date, i)}${o.best ? ' ★' : ''}</b><span class="small">${o.lo != null ? `${Math.round(o.lo)}–${Math.round(o.hi)}°F` : ''}${o.rain >= 40 ? ` · ${o.rain}% rain` : ''}</span></div>
+      <div class="small"><span class="pill">AM ${o.am.length}/${o.total}</span>${o.am.length ? ` <span class="muted">stands ${names(o.am)}</span>` : ''}
+        &nbsp;<span class="pill">PM ${o.pm.length}/${o.total}</span>${o.pm.length ? ` <span class="muted">stands ${names(o.pm)}</span>` : ''}</div>
+      <div class="tiny">${[press(o), `moon ${Math.round(o.moon * 100)}%`].filter(Boolean).join(' · ')}</div>
+    </div>`).join('')}
+    <p class="tiny">Counts stands with one of your good winds during the morning or evening sit. Forecasts past 3 days are rough.</p></div>`;
 }

@@ -4,10 +4,12 @@ import { at } from '../weather.js';
 import { sitTimes, fmtTime } from '../astro.js';
 import { esc, shortName, STATUS_LABEL, STATUS_COLOR, toast } from '../ui.js';
 import { loadGrid, walkIn, fmtDist } from '../routes.js';
+import { initFieldTools, startSign, startTrack } from './fieldtools.js';
 
 const L = window.L;
 let el, ctx, map, layers = {}, markers = new Map(), when = 'now', editing = false, introDone = false, locWatch = null;
-let grid = null, gridSrc = null, routeStandId = null;
+let grid = null, gridSrc = null, routeStandId = null, usgsLayer, naipLayer;
+const USGS_URL = 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}';
 
 // Public-domain imagery. NAIP 2022 at 60 cm (USDA, served by TxGIO) for close zooms; USGS for overview.
 const NAIP_URL = 'https://imagery.geographic.texas.gov/server/rest/services/NAIP/NAIP22_NCCIR_60cm/ImageServer/exportImage';
@@ -32,12 +34,16 @@ export function mount(root, c) {
       </div>
     </div>
     <div class="edit-banner" hidden>Drag a stand to its real spot. Tap the pencil when you’re done.</div>
+    <div class="edit-banner field-banner" hidden></div>
+    <div class="track-panel" hidden></div>
     <div class="map-wind" id="map-wind"></div>
     <div class="route-card" hidden></div>
     <div class="map-fab">
       <button class="fab" data-act="locate" aria-label="Show where I am" aria-pressed="false"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="7.5"/></svg></button>
       <button class="fab" data-act="home" aria-label="Show whole property"><svg viewBox="0 0 24 24"><path d="M4 11 12 4l8 7v9h-5v-6H9v6H4z"/></svg></button>
       <button class="fab" data-act="layers" aria-label="Map layers"><svg viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5z"/><path d="m3 13 9 5 9-5"/></svg></button>
+      <button class="fab" data-act="sign" aria-label="Pin deer sign" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M12 21s-6-5.4-6-10a6 6 0 1 1 12 0c0 4.6-6 10-6 10z"/><path d="M12 8v5M9.5 10.5h5"/></svg></button>
+      <button class="fab" data-act="track" aria-label="Start a blood trail"><svg viewBox="0 0 24 24"><path d="M12 3s-5 6.2-5 10a5 5 0 0 0 10 0c0-3.8-5-10-5-10z"/></svg></button>
       <button class="fab" data-act="edit" aria-label="Move stands" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/></svg></button>
     </div>
     <div class="layers-panel" hidden>
@@ -47,15 +53,19 @@ export function mount(root, c) {
       <label><input type="checkbox" data-layer="creeks" checked> Creeks</label>
       <label><input type="checkbox" data-layer="trails" checked> Trails</label>
       <label><input type="checkbox" data-layer="labels" checked> Stand names</label>
+      <label><input type="checkbox" data-layer="sign" checked> Deer sign</label>
+      <label><input type="checkbox" data-layer="tracks" checked> Blood trails</label>
+      <button class="btn secondary block" data-offline style="margin-top:8px;min-height:40px;font-size:14px">Save map for offline</button>
+      <div class="tiny offline-status"></div>
     </div>`;
 
   map = L.map(el.querySelector('#map'), { zoomControl: false, attributionControl: true, maxZoom: 19, zoomSnap: 0.25 });
   ctx.map = map;
-  L.tileLayer('https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}', {
-    maxNativeZoom: 16, maxZoom: 19, attribution: 'USGS The National Map',
-  }).addTo(map);
-  new NaipLayer('', { minZoom: 13, maxZoom: 19, tileSize: 256, attribution: 'USDA NAIP 2022 via TxGIO',
-    bounds: [[25.8, -106.7], [36.6, -93.5]] }).addTo(map);
+  // crossOrigin: tiles load in CORS mode so the service worker can store them for offline use
+  // (both imagery servers send Access-Control-Allow-Origin). NAIP is 60 cm, so z17 is its real detail.
+  usgsLayer = L.tileLayer(USGS_URL, { maxNativeZoom: 16, maxZoom: 19, attribution: 'USGS The National Map', crossOrigin: true }).addTo(map);
+  naipLayer = new NaipLayer('', { minZoom: 13, maxNativeZoom: 17, maxZoom: 19, tileSize: 256, attribution: 'USDA NAIP 2022 via TxGIO',
+    bounds: [[25.8, -106.7], [36.6, -93.5]], crossOrigin: true }).addTo(map);
 
   layers.boundary = L.layerGroup().addTo(map);
   layers.hand = L.layerGroup();
@@ -66,6 +76,9 @@ export function mount(root, c) {
   layers.gates = L.layerGroup().addTo(map);
   layers.stands = L.layerGroup().addTo(map);
   layers.me = L.layerGroup().addTo(map);
+  layers.sign = L.layerGroup().addTo(map);
+  layers.tracks = L.layerGroup().addTo(map);
+  layers.live = L.layerGroup().addTo(map);
   ctx.showRoute = showRoute;
   ctx.editNotes = editNotes;
   ctx.checkInHere = (id) => import('./checkin.js').then((m) => m.openCheckin(ctx, { standId: id }));
@@ -80,8 +93,9 @@ export function mount(root, c) {
   el.querySelector('.route-card').addEventListener('click', (e) => { if (e.target.closest('[data-act="close-route"]')) clearRoute(); });
   el.querySelector('.map-fab').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-act]'); if (!b) return;
-    ({ edit: toggleEdit, home: fitProperty, layers: () => { el.querySelector('.layers-panel').hidden ^= 1; }, locate: () => toggleLocate(b) })[b.dataset.act]();
+    ({ edit: toggleEdit, home: fitProperty, layers: () => { el.querySelector('.layers-panel').hidden ^= 1; }, locate: () => toggleLocate(b), sign: startSign, track: startTrack })[b.dataset.act]();
   });
+  el.querySelector('.layers-panel').addEventListener('click', (e) => { if (e.target.closest('[data-offline]')) saveOffline(e.target.closest('[data-offline]')); });
   el.querySelector('.layers-panel').addEventListener('change', (e) => {
     const k = e.target.dataset.layer; if (!k) return;
     if (k === 'labels') { el.classList.toggle('no-labels', !e.target.checked); return; }
@@ -92,6 +106,7 @@ export function mount(root, c) {
   ctx.bus.addEventListener('camp-changed', () => { drawStatic(); drawStands(); drawWind(); });
   ctx.bus.addEventListener('checkins', () => { if (!ctx.introRunning) drawStands(); });
   drawStatic();
+  initFieldTools(ctx, map, el, layers);
 }
 
 export function show(params = {}) {
@@ -289,4 +304,45 @@ function editNotes(standId) {
       ctx.bus.dispatchEvent(new Event('camp-changed'));
     }
   };
+}
+
+// ---------- offline map ----------
+/** Tile URLs covering the property (with a margin) for the zooms the app actually uses. */
+function offlineTileUrls() {
+  const b = propertyBounds().pad(0.25), urls = [];
+  const tilesFor = (layer, zMin, zMax) => {
+    for (let z = zMin; z <= zMax; z++) {
+      const nw = map.project(b.getNorthWest(), z).divideBy(256).floor(), se = map.project(b.getSouthEast(), z).divideBy(256).floor();
+      for (let x = nw.x; x <= se.x; x++) for (let y = nw.y; y <= se.y; y++) {
+        if (layer === naipLayer) { const c = L.point(x, y); c.z = z; urls.push(naipLayer.getTileUrl(c)); }
+        else urls.push(L.Util.template(USGS_URL, { x, y, z })); // template, not getTileUrl (that uses the map's current zoom)
+      }
+    }
+  };
+  tilesFor(usgsLayer, 11, 16);
+  tilesFor(naipLayer, 13, 17);
+  return urls;
+}
+
+async function saveOffline(btn) {
+  const status = el.querySelector('.offline-status');
+  const urls = offlineTileUrls();
+  btn.disabled = true;
+  let done = 0, failed = 0;
+  const total = urls.length;
+  const next = async () => {
+    while (urls.length) {
+      const u = urls.shift();
+      try { const r = await fetch(u, { mode: 'cors' }); if (!r.ok) failed++; } catch { failed++; }
+      done++;
+      status.textContent = `Saving map… ${done} of ${total} tiles (keep the app open)`;
+    }
+  };
+  status.textContent = `Saving map… 0 of ${total} tiles`;
+  await Promise.all([next(), next(), next(), next()]);
+  btn.disabled = false;
+  const ok = done - failed;
+  status.textContent = failed ? `Saved ${ok} of ${total} tiles. Try again with better signal for the rest.` : `Map saved for offline (${total} tiles).`;
+  localStorage.setItem('camp.offlineSavedAt', new Date().toISOString());
+  toast(failed ? 'Some map tiles didn’t save' : 'Map saved for offline');
 }

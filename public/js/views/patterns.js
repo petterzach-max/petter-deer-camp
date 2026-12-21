@@ -1,6 +1,7 @@
 // Patterns: what the logged sits (and later, camera photos) say about stands, winds and times.
 import { SECTORS, sectorOf } from '../wind.js';
-import { esc, shortName } from '../ui.js';
+import { esc, shortName, fmtDay } from '../ui.js';
+import { SIGN_KINDS } from './fieldtools.js';
 
 let el, ctx, season = null;
 const MIN_SITS = 10;
@@ -46,6 +47,21 @@ async function recapCard(allSits) {
 }
 export function show() { render(); }
 
+/** Deer sign found in the last 30 days, by type, plus the latest few pins. */
+async function signCard() {
+  let items = [];
+  try { items = await ctx.data.listItems('sign'); } catch { return ''; }
+  const since = Date.now() - 30 * 864e5, recent = items.filter((s) => Date.parse(s.seen_at) >= since);
+  if (!items.length) return '';
+  const rows = SIGN_KINDS.map(([k, label]) => ({ k: label, v: recent.filter((s) => s.kind === k).length })).filter((r) => r.v);
+  const label = Object.fromEntries(SIGN_KINDS.map(([k, l]) => [k, l]));
+  return `<div class="card"><h3>Deer sign · last 30 days</h3>
+    ${rows.length ? bars(rows) : '<p class="small muted">Nothing pinned in the last 30 days.</p>'}
+    <div class="group-label" style="margin-top:8px">Latest pins</div>
+    ${items.slice(0, 5).map((s) => `<div class="sit-item"><b>${esc(label[s.kind] || 'Sign')}</b> · <span class="small">${fmtDay(new Date(s.seen_at))}${s.hunter ? ` · ${esc(s.hunter)}` : ''}</span>${s.note ? `<div class="small muted">${esc(s.note)}</div>` : ''}</div>`).join('')}
+    <p class="tiny">Pin sign from the Map with the pin button.</p></div>`;
+}
+
 const seen = (s) => (s.bucks || 0) + (s.does || 0);
 function bars(rows, unit = '') {
   const max = Math.max(1, ...rows.map((r) => r.v));
@@ -54,7 +70,7 @@ function bars(rows, unit = '') {
 
 async function render() {
   const all = await ctx.data.listSits(1000);
-  const recap = await recapCard(all);
+  const recap = (await recapCard(all)) + (await signCard());
   const sits = all;
   const n = sits.length;
   if (!n) {
