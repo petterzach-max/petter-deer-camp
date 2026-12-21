@@ -143,6 +143,22 @@ t('unset stands are not counted', wk[0].total === 2);
 t('pressure change and rain chance per day', Math.abs(wk[1].dPressure - 6) < 0.01 && wk[1].rain === 60);
 t('best days flagged (tie on days 1 and 2)', wk[0].best && wk[1].best && !wk[2].best);
 
+// --- scent compass wording
+const CP = await import('../js/views/compass.js');
+t('scent straight ahead = 12 o\'clock', CP.clockFor(90, 90).hour === 12 && CP.clockFor(90, 90).words === 'straight ahead of you');
+t('scent behind = 6 o\'clock', CP.clockFor(270, 90).hour === 6 && CP.clockFor(270, 90).words === 'straight behind you');
+t('scent to the right = 3 o\'clock', CP.clockFor(180, 90).hour === 3 && CP.clockFor(180, 90).words.endsWith('to your right'));
+t('scent behind-left = 8 o\'clock', CP.clockFor(320, 90).hour === 8 && CP.clockFor(320, 90).words === 'behind to your left');
+
+// --- tracking conditions
+const WX = await import('../js/weather.js');
+const now0 = Date.UTC(2026, 11, 21, 18);
+const hz = []; for (let i = -14 * 24; i < 24; i++) hz.push({ t: now0 + i * 3600e3, tempF: 50 + (i % 10), rainIn: i === -50 ? 0.3 : i === -51 ? 0.1 : 0 });
+const tc = WX.trackingConditions({ hourly: hz }, now0);
+t('days since rain counted from the last real rain', tc.daysSinceRain === 2 && Math.abs(tc.lastRainIn - 0.4) < 1e-9);
+t('tonight low comes from the next night', tc.low != null);
+t('no rain data -> null (NWS fallback)', WX.trackingConditions({ hourly: [{ t: now0, tempF: 50 }] }, now0) === null);
+
 out.innerHTML += `\n${pass} passed, ${fail} failed`;
 document.title = fail ? `FAIL ${fail}` : `PASS ${pass}`;
 window.__testResult = { pass, fail };

@@ -1,12 +1,12 @@
 // Service worker: offline app shell, cached map tiles (weak signal at camp), and push notifications.
-const VERSION = 'v6';
+const VERSION = 'v8';
 const SHELL = `shell-${VERSION}`;
 const TILES = 'tiles-v1';
 const MAX_TILES = 4000;
 const SHELL_FILES = [
   './', 'index.html', 'config.js', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/data.js', 'js/weather.js', 'js/astro.js', 'js/wind.js', 'js/ui.js', 'js/routes.js',
-  'js/views/today.js', 'js/views/map.js', 'js/views/camera.js', 'js/views/log.js', 'js/views/patterns.js', 'js/views/setup.js', 'js/views/checkin.js', 'js/views/settings.js', 'js/views/fieldtools.js', 'js/outlook.js',
+  'js/views/today.js', 'js/views/map.js', 'js/views/camera.js', 'js/views/log.js', 'js/views/patterns.js', 'js/views/setup.js', 'js/views/checkin.js', 'js/views/settings.js', 'js/views/fieldtools.js', 'js/outlook.js', 'js/views/compass.js',
   'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css', 'vendor/suncalc/suncalc.js', 'vendor/supabase/supabase.js',
   'icons/icon-192.png', 'icons/apple-touch-icon.png',
 ];
@@ -32,11 +32,13 @@ self.addEventListener('fetch', (e) => {
   const req = e.request; if (req.method !== 'GET') return;
   const url = new URL(req.url);
 
-  // Map tiles: cache-first, so the property still shows with no signal.
-  if (TILE_HOSTS.includes(url.hostname)) {
+  // Map tiles (public imagery + the private leaf-off tiles in camp storage): cache-first, so the property
+  // still shows with no signal. Private tiles are cached by URL; the request itself carries the session.
+  const privateTile = url.pathname.includes('/storage/v1/object/authenticated/camp-private/tiles/');
+  if (TILE_HOSTS.includes(url.hostname) || privateTile) {
     e.respondWith((async () => {
       const c = await caches.open(TILES);
-      const hit = await c.match(req); if (hit) return hit;
+      const hit = await c.match(req, { ignoreVary: true }); if (hit) return hit; // a new sign-in token must not miss the cache
       try {
         const res = await fetch(req);
         if (res.ok) { c.put(req, res.clone()); trimTiles(); }

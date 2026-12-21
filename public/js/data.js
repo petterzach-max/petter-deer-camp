@@ -166,7 +166,7 @@ export async function checkOut(clientId) {
 // ---------- shared lists: camp board, deer sign, blood trails ----------
 // Each row has a client_id made on the phone, so saves work offline and sync later without duplicates.
 
-const TABLES = { board: 'board_items', sign: 'sign_marks', tracks: 'tracks' };
+const TABLES = { board: 'board_items', sign: 'sign_marks', tracks: 'tracks', cameras: 'cameras', placements: 'camera_placements' };
 const lsKey = (kind) => `camp.local.${kind}.v1`;
 
 export async function listItems(kind, limit = 300) {
@@ -198,6 +198,31 @@ export async function saveItem(kind, row) {
 export async function deleteItem(kind, clientId) {
   write(lsKey(kind), read(lsKey(kind), []).filter((r) => r.client_id !== clientId));
   if (mode() === 'supabase') await queueOrRun({ op: 'delete', table: TABLES[kind], client_id: clientId });
+}
+
+// ---------- private map tiles (leaf-off imagery rendered into storage) ----------
+// Fetched with the signed-in session (no public URL), so the app can cache them for offline use.
+
+export async function privateTileManifest() {
+  const cached = read('camp.leafoff.manifest.v1', null);
+  try {
+    const r = mode() === 'local' ? await fetch('../private/leafoff/manifest.json', { cache: 'no-store' }) : await authedStorageFetch('tiles/leafoff/manifest.json');
+    if (!r?.ok) return cached;
+    const m = await r.json(); write('camp.leafoff.manifest.v1', m); return m;
+  } catch { return cached; }
+}
+
+async function authedStorageFetch(path) {
+  const { data } = await sb.auth.getSession();
+  const token = data.session?.access_token; if (!token) return null;
+  return fetch(`${cfg.supabaseUrl}/storage/v1/object/authenticated/${BUCKET}/${path}`, { headers: { Authorization: `Bearer ${token}`, apikey: cfg.supabaseAnonKey } });
+}
+
+/** Object URL for one private tile ('z/x/y.webp'), or null if it isn't there. */
+export async function privateTile(path) {
+  const r = mode() === 'local' ? await fetch(`../private/leafoff/tiles/${path}`) : await authedStorageFetch(`tiles/leafoff/${path}`);
+  if (!r?.ok) return null;
+  return URL.createObjectURL(await r.blob());
 }
 
 // ---------- photos (private storage bucket) ----------

@@ -1,10 +1,11 @@
 // Today: current wind, pressure trend, sun/moon, and morning + evening stand rankings side by side.
 import { rankStands, label16, downwindBearing, CALM_MPH, goodWindows, SECTORS } from '../wind.js';
-import { at, pressureTrend, hpaToInHg } from '../weather.js';
+import { at, pressureTrend, hpaToInHg, trackingConditions } from '../weather.js';
 import { sunDay, moon, sitTimes, fmtTime, solunar } from '../astro.js';
 import { esc, shortName, STATUS_LABEL, windDial, windArrow } from '../ui.js';
 import { loadGrid, walkIn, fmtDist } from '../routes.js';
 import { openCheckin } from './checkin.js';
+import { openCompass } from './compass.js';
 import { weekOutlook } from '../outlook.js';
 
 let board = [], showDone = false;
@@ -36,6 +37,7 @@ export function mount(root, c) {
   });
   el.addEventListener('click', async (e) => {
     if (e.target.closest('[data-action="checkin"]')) return openCheckin(ctx);
+    if (e.target.closest('[data-action="compass"]')) return openCompass(ctx); // static import: iOS needs the permission prompt inside the tap
     if (e.target.closest('[data-board-toggle]')) { showDone = !showDone; return render(); }
     const del = e.target.closest('[data-board-del]');
     if (del) { await ctx.data.deleteItem('board', del.dataset.boardDel); return loadBoard(); }
@@ -105,6 +107,8 @@ function render() {
         ${cur.pressureHpa != null ? `<div>Pressure <b>${hpaToInHg(cur.pressureHpa).toFixed(2)}"</b></div><div><b>${trendTxt}</b> <span class="tiny">${pt.delta != null ? `${pt.delta > 0 ? '+' : ''}${pt.delta.toFixed(1)} hPa/3h` : ''}</span></div>` : ''}
         ${cur.cloud != null ? `<div>Clouds <b>${Math.round(cur.cloud)}%</b></div>` : ''}
       </div>
+      ${trackingLine(fc, now)}
+      <button class="btn secondary block" data-action="compass" style="margin-top:10px;min-height:42px;font-size:15px">Scent compass</button>
     </div>` : `
     <div class="card"><h2>Weather</h2><p class="muted small">${fc === undefined ? 'Loading forecast…' : 'No forecast right now (no signal?).'}</p>
       ${fc === null ? '<button class="btn secondary" data-action="retry">Try again</button>' : ''}</div>`;
@@ -171,8 +175,10 @@ function routeHint(li) {
   const h = at(ctx.forecast, t.getTime());
   const r = walkIn(grid, stand, ctx.camp.gates, h?.windFrom, h?.windMph); if (!r) return;
   const m = r.windSmart || r.shortest;
+  const lb = leaveBy(li.dataset.when, m.lengthM);
   box.dataset.done = '1';
-  box.innerHTML = `<br><b>Walk in from ${esc(m.gate.name)}</b> · ${fmtDist(m.lengthM)}${m.exposedM > 25 ? ' (no fully clean approach)' : ''} <span class="link" role="link" data-route="${stand.id}" data-when="${li.dataset.when}">Map ›</span>`;
+  box.innerHTML = `<br><b>Walk in from ${esc(m.gate.name)}</b> · ${fmtDist(m.lengthM)} · ~${lb.walkMin} min${m.exposedM > 25 ? ' (no fully clean approach)' : ''}
+    <br><b>Leave ${esc(m.gate.name)} by ${fmtTime(lb.at)}</b> <span class="tiny">${lb.why}</span> <span class="link" role="link" data-route="${stand.id}" data-when="${li.dataset.when}">Map ›</span>`;
 }
 
 const occupant = (standId) => (ctx.checkins || []).filter((c) => c.stand_id === standId).map((c) => c.hunter).join(', ');
@@ -271,4 +277,25 @@ function weekCard(now) {
       <div class="tiny">${[press(o), `moon ${Math.round(o.moon * 100)}%`].filter(Boolean).join(' · ')}</div>
     </div>`).join('')}
     <p class="tiny">Counts stands with one of your good winds during the morning or evening sit. Forecasts past 3 days are rough.</p></div>`;
+}
+
+// ---------- leave-by time ----------
+const HUNT_PACE_M_PER_MIN = 40; // ~1.5 mph: a slow, quiet walk in
+/** When to start walking from the gate: settled 20 min before legal light (AM) or 2.5 h before sunset (PM). */
+function leaveBy(which, lengthM) {
+  const walkMin = Math.max(5, Math.round(lengthM / HUNT_PACE_M_PER_MIN / 5) * 5);
+  const s = sitTimes(new Date(), ctx.center.lat, ctx.center.lon)[which].sun;
+  const target = which === 'morning' ? new Date(s.legalStart.getTime() - 20 * 60e3) : new Date(s.sunset.getTime() - 150 * 60e3);
+  return { walkMin, at: new Date(target.getTime() - walkMin * 60e3),
+    why: which === 'morning' ? `(settled 20 min before legal light ${fmtTime(s.legalStart)})` : `(settled 2½ h before sunset ${fmtTime(s.sunset)})` };
+}
+
+// ---------- tracking conditions ----------
+function trackingLine(fc, now) {
+  const tc = trackingConditions(fc, now.getTime()); if (!tc) return '';
+  const rain = tc.daysSinceRain == null ? 'No rain in the last 14 days'
+    : tc.daysSinceRain === 0 ? `Rained today (${tc.lastRainIn.toFixed(2)} in)`
+    : `Last rain ${tc.daysSinceRain === 1 ? 'yesterday' : `${tc.daysSinceRain} days ago`} (${tc.lastRainIn.toFixed(2)} in)`;
+  const hint = tc.daysSinceRain != null && tc.daysSinceRain <= 3 ? 'Fresh tracks should stand out.' : tc.daysSinceRain == null ? 'Dry ground: tracks are harder to read.' : '';
+  return `<div class="track-cond"><div>${rain}${tc.low != null ? ` · Tonight's low <b>${Math.round(tc.low)}°F</b>` : ''}</div>${hint ? `<div class="tiny">${hint}</div>` : ''}</div>`;
 }

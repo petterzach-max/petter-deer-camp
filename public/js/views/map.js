@@ -8,7 +8,21 @@ import { initFieldTools, startSign, startTrack } from './fieldtools.js';
 
 const L = window.L;
 let el, ctx, map, layers = {}, markers = new Map(), when = 'now', editing = false, introDone = false, locWatch = null;
-let grid = null, gridSrc = null, routeStandId = null, usgsLayer, naipLayer;
+let grid = null, gridSrc = null, routeStandId = null, usgsLayer, naipLayer, leafLayer = null, leafManifest = null;
+const IMAGERY_KEY = 'camp.imagery.v1'; // 'leafoff' (default when available) or 'summer'
+
+// Leaf-off 3-inch tiles rendered once into private camp storage (see tools/build_leafoff_tiles.py).
+const PrivateTileLayer = L.GridLayer.extend({
+  createTile(c, done) {
+    const img = document.createElement('img'); img.alt = ''; img.setAttribute('role', 'presentation');
+    const key = `${c.z}/${c.x}/${c.y}`;
+    if (!this.options.has.has(key)) { setTimeout(() => done(null, img)); return img; }
+    ctx.data.privateTile(`${key}.webp`)
+      .then((u) => { if (!u) return done(null, img); img.onload = img.onerror = () => done(null, img); img.src = u; })
+      .catch(() => done(null, img));
+    return img;
+  },
+});
 const USGS_URL = 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}';
 
 // Public-domain imagery. NAIP 2022 at 60 cm (USDA, served by TxGIO) for close zooms; USGS for overview.
@@ -36,6 +50,7 @@ export function mount(root, c) {
     <div class="edit-banner" hidden>Drag a stand to its real spot. Tap the pencil when you’re done.</div>
     <div class="edit-banner field-banner" hidden></div>
     <div class="track-panel" hidden></div>
+    <div class="edit-banner measure-banner" hidden></div>
     <div class="map-wind" id="map-wind"></div>
     <div class="route-card" hidden></div>
     <div class="map-fab">
@@ -47,6 +62,10 @@ export function mount(root, c) {
       <button class="fab" data-act="edit" aria-label="Move stands" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/></svg></button>
     </div>
     <div class="layers-panel" hidden>
+      <div class="imagery-pick" hidden>
+        <label><input type="radio" name="imagery" value="leafoff"> Leaf-off 2020 (sharpest)</label>
+        <label><input type="radio" name="imagery" value="summer"> Summer 2022</label>
+      </div>
       <label><input type="checkbox" data-layer="cones" checked> Scent cones</label>
       <label><input type="checkbox" data-layer="boundary" checked> Property line (county)</label>
       <label><input type="checkbox" data-layer="hand"> Dad’s hand-drawn line</label>
@@ -55,6 +74,7 @@ export function mount(root, c) {
       <label><input type="checkbox" data-layer="labels" checked> Stand names</label>
       <label><input type="checkbox" data-layer="sign" checked> Deer sign</label>
       <label><input type="checkbox" data-layer="tracks" checked> Blood trails</label>
+      <label><input type="checkbox" data-layer="cams" checked> Trail cameras</label>
       <button class="btn secondary block" data-offline style="margin-top:8px;min-height:40px;font-size:14px">Save map for offline</button>
       <div class="tiny offline-status"></div>
     </div>`;
@@ -79,6 +99,13 @@ export function mount(root, c) {
   layers.sign = L.layerGroup().addTo(map);
   layers.tracks = L.layerGroup().addTo(map);
   layers.live = L.layerGroup().addTo(map);
+  layers.rings = L.layerGroup().addTo(map);
+  layers.cams = L.layerGroup().addTo(map);
+  ctx.bus.addEventListener('camera-spots', () => drawCameraSpots(ctx.cameraSpots));
+  loadCameraSpots();
+  ctx.ringsAt = ringsAt;
+  map.on('click', onMeasureClick);
+  el.querySelector('.measure-banner').addEventListener('click', (e) => { if (e.target.closest('[data-done]')) clearRings(); });
   ctx.showRoute = showRoute;
   ctx.editNotes = editNotes;
   ctx.checkInHere = (id) => import('./checkin.js').then((m) => m.openCheckin(ctx, { standId: id }));
@@ -97,6 +124,7 @@ export function mount(root, c) {
   });
   el.querySelector('.layers-panel').addEventListener('click', (e) => { if (e.target.closest('[data-offline]')) saveOffline(e.target.closest('[data-offline]')); });
   el.querySelector('.layers-panel').addEventListener('change', (e) => {
+    if (e.target.name === 'imagery') { localStorage.setItem(IMAGERY_KEY, e.target.value); applyImagery(); return; }
     const k = e.target.dataset.layer; if (!k) return;
     if (k === 'labels') { el.classList.toggle('no-labels', !e.target.checked); return; }
     e.target.checked ? layers[k].addTo(map) : map.removeLayer(layers[k]);
@@ -107,6 +135,24 @@ export function mount(root, c) {
   ctx.bus.addEventListener('checkins', () => { if (!ctx.introRunning) drawStands(); });
   drawStatic();
   initFieldTools(ctx, map, el, layers);
+  setupLeafOff();
+}
+
+async function setupLeafOff() {
+  leafManifest = await ctx.data.privateTileManifest();
+  if (!leafManifest?.tiles?.length) return;
+  leafLayer = new PrivateTileLayer({ has: new Set(leafManifest.tiles), tileSize: 256, minZoom: 14, maxNativeZoom: 19, maxZoom: 19, zIndex: 2,
+    attribution: 'StratMap 2020 leaf-off · TxGIO/CAPCOG' });
+  leafLayer.on('tileunload', (e) => { if (e.tile.src?.startsWith('blob:')) URL.revokeObjectURL(e.tile.src); });
+  el.querySelector('.imagery-pick').hidden = false;
+  applyImagery();
+}
+
+function applyImagery() {
+  if (!leafLayer) return;
+  const pick = localStorage.getItem(IMAGERY_KEY) || 'leafoff';
+  el.querySelectorAll('input[name="imagery"]').forEach((r) => { r.checked = r.value === pick; });
+  if (pick === 'leafoff') leafLayer.addTo(map); else map.removeLayer(leafLayer);
 }
 
 export function show(params = {}) {
@@ -189,6 +235,7 @@ function popupHtml(s) {
     <p class="small" style="margin:4px 0">${s.notes ? `<i>${esc(s.notes)}</i> ` : ''}<span class="link" style="font-size:13px" onclick="window.__camp.editNotes(${s.id})">${s.notes ? 'Edit note' : '+ Add a note'}</span></p>
     <div class="row" style="gap:6px;margin-bottom:6px">
       <button class="btn secondary" style="min-height:40px;font-size:14px;flex:1;padding:0 8px" onclick="window.__camp.checkInHere(${s.id})">Check in here</button>
+      <button class="btn secondary" style="min-height:40px;font-size:14px;flex:1;padding:0 8px" onclick="window.__camp.ringsAt(${s.id})">Distances</button>
     </div>
     <div class="row" style="gap:6px">
       <button class="btn secondary" style="min-height:40px;font-size:14px;flex:1;padding:0 8px" onclick="window.__camp.showRoute(${s.id})">Walk-in route</button>
@@ -327,13 +374,17 @@ function offlineTileUrls() {
 async function saveOffline(btn) {
   const status = el.querySelector('.offline-status');
   const urls = offlineTileUrls();
+  if (leafManifest?.tiles?.length) for (const t of leafManifest.tiles) urls.push({ leaf: `${t}.webp` });
   btn.disabled = true;
   let done = 0, failed = 0;
   const total = urls.length;
   const next = async () => {
     while (urls.length) {
       const u = urls.shift();
-      try { const r = await fetch(u, { mode: 'cors' }); if (!r.ok) failed++; } catch { failed++; }
+      try {
+        if (u.leaf) { const o = await ctx.data.privateTile(u.leaf); if (!o) failed++; else URL.revokeObjectURL(o); }
+        else { const r = await fetch(u, { mode: 'cors' }); if (!r.ok) failed++; }
+      } catch { failed++; }
       done++;
       status.textContent = `Saving map… ${done} of ${total} tiles (keep the app open)`;
     }
@@ -345,4 +396,63 @@ async function saveOffline(btn) {
   status.textContent = failed ? `Saved ${ok} of ${total} tiles. Try again with better signal for the rest.` : `Map saved for offline (${total} tiles).`;
   localStorage.setItem('camp.offlineSavedAt', new Date().toISOString());
   toast(failed ? 'Some map tiles didn’t save' : 'Map saved for offline');
+}
+
+// ---------- distance rings + tap-to-measure ----------
+const YD = 0.9144;
+let measureFrom = null;
+
+function ringsAt(standId) {
+  const s = ctx.camp.stands.find((x) => x.id === standId); if (!s) return;
+  map.closePopup(); layers.rings.clearLayers(); measureFrom = s;
+  for (const yd of [50, 100, 150, 200]) {
+    L.circle([s.lat, s.lon], { radius: yd * YD, color: '#fff', weight: yd % 100 ? 1.5 : 2.5, opacity: 0.9, fill: false, dashArray: yd % 100 ? '4 6' : null, interactive: false }).addTo(layers.rings);
+    const north = destinationLL(s.lat, s.lon, 0, yd * YD);
+    L.marker(north, { interactive: false, icon: L.divIcon({ className: '', html: `<div class="ring-label">${yd} yd</div>`, iconSize: [50, 18], iconAnchor: [25, 9] }) }).addTo(layers.rings);
+  }
+  map.fitBounds(L.latLng(s.lat, s.lon).toBounds(2 * 210 * YD), { padding: [20, 60] });
+  const b = el.querySelector('.measure-banner'); b.hidden = false;
+  b.innerHTML = `<span>Distances from <b>${esc(shortName(s.name))}</b>. Tap the map to measure.</span> <button class="btn secondary" data-done style="min-height:32px;font-size:13px;padding:0 10px;background:#fff">Done</button>`;
+}
+
+function clearRings() { measureFrom = null; layers.rings.clearLayers(); el.querySelector('.measure-banner').hidden = true; }
+
+function onMeasureClick(e) {
+  if (!measureFrom) return;
+  const a = L.latLng(measureFrom.lat, measureFrom.lon), b = e.latlng;
+  const yd = Math.round(a.distanceTo(b) / YD);
+  layers.rings.eachLayer((l) => { if (l.options?.measure) layers.rings.removeLayer(l); });
+  L.polyline([a, b], { color: '#ffd54a', weight: 3, measure: true, interactive: false }).addTo(layers.rings);
+  L.marker(b, { measure: true, interactive: false, icon: L.divIcon({ className: '', html: `<div class="measure-label">${yd} yd</div>`, iconSize: [64, 22], iconAnchor: [32, -6] }) }).addTo(layers.rings);
+}
+
+function destinationLL(lat, lon, bearingDeg, distM) {
+  const R = 6371008.8, d = distM / R, br = bearingDeg * Math.PI / 180, p1 = lat * Math.PI / 180, l1 = lon * Math.PI / 180;
+  const p2 = Math.asin(Math.sin(p1) * Math.cos(d) + Math.cos(p1) * Math.sin(d) * Math.cos(br));
+  const l2 = l1 + Math.atan2(Math.sin(br) * Math.sin(d) * Math.cos(p1), Math.cos(d) - Math.sin(p1) * Math.sin(p2));
+  return [p2 * 180 / Math.PI, l2 * 180 / Math.PI];
+}
+
+// ---------- trail camera spots ----------
+async function loadCameraSpots() {
+  try {
+    const [cams, spots] = await Promise.all([ctx.data.listItems('cameras'), ctx.data.listItems('placements')]);
+    const live = cams.filter((c) => c.active !== false).map((c) => ({
+      camera: c, spot: spots.filter((s) => s.camera_client_id === c.client_id && !s.ended_at).sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at))[0],
+    })).filter((x) => x.spot);
+    drawCameraSpots(live);
+  } catch (e) { console.warn(e); }
+}
+
+function drawCameraSpots(list = []) {
+  if (!layers.cams) return;
+  layers.cams.clearLayers();
+  for (const { camera, spot } of list) {
+    const rot = spot.facing_deg != null ? `<div class="cam-face" style="transform:rotate(${spot.facing_deg}deg)"></div>` : '';
+    L.marker([spot.lat, spot.lon], { icon: L.divIcon({ className: '', html: `<div class="cam-pin">${rot}<svg viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="3"/><circle cx="12" cy="10" r="3"/></svg></div>`, iconSize: [28, 28], iconAnchor: [14, 14] }) })
+      .bindTooltip(esc(camera.nickname || 'Camera'), { permanent: true, direction: 'right', className: 'stand-label', offset: [14, 0] })
+      .bindPopup(`<h3>${esc(camera.nickname || 'Camera')}</h3><div class="small">${esc(spot.name || '')}</div><div class="small muted">Since ${new Date(spot.started_at).toLocaleDateString([], { month: 'short', day: 'numeric' })}</div>
+        <span class="link" style="font-size:13px" onclick="window.__camp.go('camera')">Open Camera tab ›</span>`)
+      .addTo(layers.cams);
+  }
 }
