@@ -1,0 +1,45 @@
+# Runs in GitHub's cloud (nothing runs on Zach's PC).
+# 1) Keeps the free Supabase project awake (it pauses after 7 days with no database activity).
+# 2) Saves an ENCRYPTED backup of the camp data as a 90-day artifact (the free plan has no backups).
+#    The repo is public, so the backup is encrypted with a passphrase only Zach has.
+# 3) Re-enables its own schedule so GitHub doesn't switch it off after 60 days without commits.
+name: keepalive-and-backup
+on:
+  schedule:
+    - cron: "17 14 * * 1,4"   # Mondays and Thursdays, ~8-9 am Central
+  workflow_dispatch: {}
+permissions:
+  contents: read
+  actions: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping Supabase and export camp data
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          test -n "$SUPABASE_URL" && test -n "$SUPABASE_SECRET_KEY" && test -n "$BACKUP_PASSPHRASE"
+          mkdir -p backup
+          for t in stands gates sits property cameras camera_placements photos camp_members; do
+            curl -sSf "$SUPABASE_URL/rest/v1/$t?select=*" -H "apikey: $SUPABASE_SECRET_KEY" -o "backup/$t.json"
+          done
+          curl -sSf -X POST "$SUPABASE_URL/rest/v1/worker_runs" -H "apikey: $SUPABASE_SECRET_KEY" \
+            -H "Content-Type: application/json" -d '{"ok":true,"photos_added":0,"message":"keepalive"}' -o /dev/null
+          echo "Exported: $(cd backup && for f in *.json; do printf '%s ' "$f"; done)"
+          tar czf backup.tgz backup
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in backup.tgz -out camp-backup.tgz.enc -pass env:BACKUP_PASSPHRASE
+          rm -rf backup backup.tgz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: camp-backup-${{ github.run_number }}
+          path: camp-backup.tgz.enc
+          retention-days: 90
+      - name: Keep this schedule from being auto-disabled
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/keepalive.yml/enable"

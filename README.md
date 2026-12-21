@@ -49,3 +49,16 @@ arrows point downwind. See `public/js/wind.js` and the tests.
 
 Shooting hours are shown as ½ hour before sunrise to ½ hour after sunset (TPWD Outdoor Annual 2026–27).
 The app tells users to check current TPWD regulations. It does not show seasons or bag limits.
+
+## Keepalive and backups (GitHub Actions, runs in the cloud)
+
+`.github/workflows/keepalive.yml` runs Mondays and Thursdays. It pings Supabase (free projects pause after
+7 idle days), saves an **encrypted** backup of the camp tables as a 90-day artifact, and re-enables its own
+schedule so GitHub doesn't disable it. Repository secrets needed: `SUPABASE_URL`, `SUPABASE_SECRET_KEY`,
+`BACKUP_PASSPHRASE`.
+
+Restore a backup (download the artifact from the Actions run first):
+```
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in camp-backup.tgz.enc -out backup.tgz
+tar xzf backup.tgz
+```
