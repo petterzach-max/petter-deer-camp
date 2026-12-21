@@ -7,7 +7,7 @@ Optional: --photos DIR uploads demo photos to the private bucket and lists them 
     python tools/seed_supabase.py
     python tools/seed_supabase.py --photos private/demo-photos
 """
-import argparse, json, os, pathlib, sys, requests
+import argparse, json, os, pathlib, re, sys, requests
 
 ap = argparse.ArgumentParser(); ap.add_argument("--photos"); ap.add_argument("--data", default="private/camp.geojson")
 args = ap.parse_args()
@@ -60,7 +60,7 @@ if args.photos:
         r = requests.post(f"{URL}/storage/v1/object/camp-private/{path}", data=fp.read_bytes(), timeout=120,
                           headers={**{k: v for k, v in H.items() if k != "Content-Type"}, "Content-Type": "image/jpeg", "x-upsert": "true"})
         if r.status_code >= 300: sys.exit(f"upload {fp.name}: {r.status_code} {r.text}")
-        demo.append({"path": path, "caption": fp.stem.replace("_", " ").replace("-", " ")})
+        demo.append({"path": path, "caption": re.sub(r"^\d+_", "", fp.stem).replace("_", " ")})
     settings["demoPhotos"] = demo
     print(f"demo photos: {len(demo)}")
 

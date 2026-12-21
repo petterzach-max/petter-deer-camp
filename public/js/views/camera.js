@@ -5,7 +5,16 @@ import { fmtTime } from '../astro.js';
 let el, ctx;
 const QUOTA = 100; // SPYPOINT free plan: 100 photos / month / camera
 
-export function mount(root, c) { el = root; ctx = c; render(); ctx.bus.addEventListener('camp-changed', render); }
+export function mount(root, c) {
+  el = root; ctx = c; render(); ctx.bus.addEventListener('camp-changed', render);
+  el.addEventListener('click', (e) => {
+    const img = e.target.closest('.photo img'); if (!img) return;
+    const ov = document.getElementById('overlay');
+    ov.className = 'overlay viewer'; ov.hidden = false;
+    ov.innerHTML = `<button class="viewer-close" aria-label="Close photo">✕</button><img src="${esc(img.src)}" alt="${esc(img.alt)}"><div class="viewer-cap">${esc(img.alt)}</div>`;
+    ov.onclick = () => { ov.hidden = true; ov.innerHTML = ''; ov.onclick = null; ov.className = 'overlay'; };
+  });
+}
 
 async function render() {
   const s = ctx.camp.settings || {};
