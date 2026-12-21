@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Deer camp tests</title>
+<style>body{font:14px/1.4 system-ui;margin:16px}.ok{color:#1a7f37}.bad{color:#c62828;font-weight:bold}</style></head>
+<body>
+<h1>Unit tests</h1>
+<pre id="out"></pre>
+<script type="module">
+import * as W from '../js/wind.js';
+const out = document.getElementById('out'); let pass = 0, fail = 0;
+const t = (name, cond) => { cond ? pass++ : fail++; out.innerHTML += `<span class="${cond ? 'ok' : 'bad'}">${cond ? 'PASS' : 'FAIL'}</span> ${name}\n`; };
+const close = (a, b, tol = 1e-6) => Math.abs(a - b) <= tol;
+
+// --- wind convention: scent goes DOWNWIND (from + 180)
+t('N wind (from 0) blows scent south (180)', W.downwindBearing(0) === 180);
+t('NW wind (from 315) blows scent SE (135)', W.downwindBearing(315) === 135);
+t('S wind (from 180) blows scent north (0)', W.downwindBearing(180) === 0);
+t('downwind wraps: from 350 -> 170', W.downwindBearing(350) === 170);
+t('negative input normalised: from -45 -> 135', W.downwindBearing(-45) === 135);
+
+// --- sectors
+t('sector of 0 is N', W.sectorOf(0) === 0);
+t('sector of 22 is N (boundary below 22.5)', W.sectorOf(22) === 0);
+t('sector of 23 is NE', W.sectorOf(23) === 1);
+t('sector of 337.6 wraps to N', W.sectorOf(337.6) === 0);
+t('sector of 315 is NW', W.sectorOf(315) === 7);
+t('sector of 360 is N', W.sectorOf(360) === 0);
+t('label16 of 337.5 is NNW', W.label16(337.5) === 'NNW');
+
+// --- scoring
+const st = { kind: 'stand', number: 3, good: [0, 1], bad: [4] };
+t('good wind scores +1', W.scoreStand(st, 10, 8).status === 'good');
+t('bad wind scores -1', W.scoreStand(st, 180, 8).status === 'bad');
+t('next to bad is risky', W.scoreStand(st, 135, 8).status === 'risky');
+t('next to good is okay', W.scoreStand(st, 90, 8).status === 'okay');
+t('far from both is neutral', W.scoreStand({ kind: 'stand', good: [0], bad: [] }, 180, 8).status === 'neutral');
+t('calm under 3 mph', W.scoreStand(st, 10, 2).status === 'calm');
+t('unset stand is unset (no guessing)', W.scoreStand({ kind: 'stand', good: [], bad: [] }, 10, 8).status === 'unset');
+t('bad wins over adjacent good', W.scoreStand({ kind: 'stand', good: [3], bad: [4] }, 180, 8).status === 'bad');
+
+// --- ranking
+const stands = [
+  { kind: 'camp', number: 1 },
+  { kind: 'stand', number: 2, good: [4], bad: [0] },
+  { kind: 'stand', number: 3, good: [0], bad: [4] },
+  { kind: 'stand', number: 4, good: [], bad: [] },
+];
+const r = W.rankStands(stands, 0, 10);
+t('camp house is never ranked', r.every((x) => x.stand.kind === 'stand'));
+t('best stand first', r[0].stand.number === 3);
+t('unset stand last', r[r.length - 1].stand.number === 4);
+
+// --- geometry
+const [la, lo] = W.destination(30.00, -97.00, 180, 1000);
+t('1 km south lowers latitude ~0.009', close(30.00 - la, 0.008993, 2e-5) && close(lo, -97.00, 1e-9));
+t('bearing due east ~90', close(W.bearing(30.00, -97.01, 30.00, -97.00), 90, 0.01));
+const cone = W.scentCone(30.00, -97.00, 0, 10); // N wind -> cone points south
+const tip = cone[Math.floor(cone.length / 2)];
+t('N wind cone tip is south of stand', tip[0] < 30.00 && close(tip[1], -97.00, 1e-6));
+const coneW = W.scentCone(30.00, -97.00, 270, 10); // W wind -> cone points east
+const tipW = coneW[Math.floor(coneW.length / 2)];
+t('W wind cone tip is east of stand', tipW[1] > -97.00 && close(tipW[0], 30.00, 1e-4));
+t('angleDiff wraps', W.angleDiff(350, 10) === 20);
+
+// --- drawn arrows must point DOWNWIND (where scent goes)
+const UI = await import('../js/ui.js');
+function headBearing(svg, cx, cy, hx, hy) {
+  const deg = +svg.match(/rotate\((-?[\d.]+)/)[1], th = (deg * Math.PI) / 180;
+  const vx = hx - cx, vy = hy - cy;
+  const rx = vx * Math.cos(th) - vy * Math.sin(th), ry = vx * Math.sin(th) + vy * Math.cos(th);
+  return W.norm360((Math.atan2(rx, -ry) * 180) / Math.PI);
+}
+for (const from of [0, 90, 135, 200, 315]) {
+  const down = W.downwindBearing(from);
+  t(`small arrow for ${from}° wind points ${down}°`, W.angleDiff(headBearing(UI.windArrow(down), 12, 12, 12, 18.5), down) < 0.5);
+  t(`dial arrow for ${from}° wind points ${down}°`, W.angleDiff(headBearing(UI.windDial(from, ''), 48, 48, 48, 76), down) < 0.5);
+}
+
+// --- walk-in routing on a synthetic 1.2 km square of open pasture
+const RT = await import('../js/routes.js');
+function makeGrid(w, h, lat0, lon0, cellM, paint) {
+  const R = 6378137, M = 20037508.342789244;
+  const x = (lon0 * M) / 180, y = Math.log(Math.tan(((90 + lat0) * Math.PI) / 360)) * R;
+  const cell = cellM / Math.cos((lat0 * Math.PI) / 180);
+  const data = new Uint8Array(w * h).fill(2);
+  for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) if (!r || !c || r === h - 1 || c === w - 1) data[r * w + c] = 0;
+  if (paint) paint(data, w, h);
+  let bin = ''; data.forEach((b) => (bin += String.fromCharCode(b)));
+  return { w, h, bbox3857: [x - (w / 2) * cell, y - (h / 2) * cell, x + (w / 2) * cell, y + (h / 2) * cell], data: btoa(bin) };
+}
+const G = RT.loadGrid(makeGrid(200, 200, 30, -97, 6));
+const stand = { lat: 30, lon: -97 };
+const south = RT.cellToLL(G, 100, 190), north = RT.cellToLL(G, 100, 10);
+const gS = { name: 'South gate', lat: south[0], lon: south[1] }, gN = { name: 'North gate', lat: north[0], lon: north[1] };
+t('grid round-trips a point', (() => { const [c, r] = RT.llToCell(G, 30, -97); return Math.abs(c - 100) <= 1 && Math.abs(r - 100) <= 1; })());
+const calm = RT.walkIn(G, stand, [gS], 0, 1);
+t('straight route over open ground ~ 540 m', Math.abs(calm.shortest.lengthM - 540) < 25);
+t('calm wind: no scent exposure, no alternative', calm.shortest.exposedM === 0 && calm.windSmart === null);
+const nWind = RT.walkIn(G, stand, [gS], 0, 10);   // N wind -> scent blows south, walker comes from south: clean
+t('approaching from downwind is clean', nWind.shortest.exposedM === 0 && nWind.windSmart === null);
+const sWind = RT.walkIn(G, stand, [gS], 180, 10); // S wind -> scent blows north onto the stand: exposed
+t('approaching from upwind is flagged', sWind.shortest.exposedM > 200);
+t('wind-smart alternative cuts exposure', sWind.windSmart && sWind.windSmart.exposedM < sWind.shortest.exposedM / 2);
+const two = RT.walkIn(G, stand, [gS, gN], 180, 10); // S wind: north gate is downwind of stand -> best
+t('wind-smart picks the gate that keeps you downwind', two.windSmart && two.windSmart.gate.name === 'North gate' && two.windSmart.exposedM === 0);
+const Gt = RT.loadGrid(makeGrid(200, 200, 30, -97, 6, (d, w) => { for (let r = 100; r < 199; r++) for (let c = 1; c < 199; c++) d[r * w + c] = 4; for (let r = 100; r < 199; r++) d[r * w + 140] = 1; for (let c = 100; c <= 140; c++) d[190 * w + c] = 1; }));
+const viaTrail = RT.walkIn(Gt, stand, [gS], 0, 10);
+t('route prefers a trail over timber', viaTrail.shortest.trailM > 300 && viaTrail.shortest.timberM < 60);
+t('fmtDist yards / miles', RT.fmtDist(450) === '490 yd' && RT.fmtDist(1609.34) === '1.0 mi');
+
+out.innerHTML += `\n${pass} passed, ${fail} failed`;
+document.title = fail ? `FAIL ${fail}` : `PASS ${pass}`;
+window.__testResult = { pass, fail };
+</script>
+</body>
+</html>

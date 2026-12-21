@@ -1,0 +1,11 @@
+# Private camp data: never commit (the repo is public). Real data lives in Supabase.
+private/
+*.geojson
+.env
+.env.*
+node_modules/
+tools/_pkgs/
+__pycache__/
+
+# georeferencing script holds hand-map pixel picks and stand names; keep with the private data
+tools/make_points.py

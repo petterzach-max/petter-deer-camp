@@ -1,0 +1,112 @@
+// App entry: sign-in, load camp, tabs, forecast refresh, first-run welcome.
+import * as data from './data.js';
+import { getForecast } from './weather.js';
+import { esc, toast } from './ui.js';
+import * as today from './views/today.js';
+import * as mapView from './views/map.js';
+import * as camera from './views/camera.js';
+import * as log from './views/log.js';
+import * as patterns from './views/patterns.js';
+import { openSetup } from './views/setup.js';
+
+const VIEWS = { today, map: mapView, camera, log, patterns };
+const mounted = new Set();
+const bus = new EventTarget();
+const ctx = { bus, data, camp: null, forecast: undefined, center: null, introRunning: false, go, openSetup: () => openSetup(ctx), refreshForecast };
+window.__camp = ctx; // used by map popups
+
+function go(tab, params = {}) {
+  if (!VIEWS[tab]) tab = 'today';
+  document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.dataset.tab === tab));
+  document.querySelectorAll('.tabbar button').forEach((b) => (b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
+  const el = document.getElementById(`view-${tab}`);
+  if (!mounted.has(tab)) { VIEWS[tab].mount(el, ctx); mounted.add(tab); }
+  VIEWS[tab].show?.(params);
+  if (location.hash !== `#${tab}`) history.replaceState(null, '', `#${tab}`);
+}
+
+function setStatus() {
+  const s = document.getElementById('status'), fc = ctx.forecast;
+  const pending = data.pendingCount();
+  const parts = [];
+  if (ctx.camp?.offline || !navigator.onLine) parts.push('Offline');
+  if (pending) parts.push(`${pending} waiting to sync`);
+  if (fc?.fetchedAt) parts.push(`Wx ${new Date(fc.fetchedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`);
+  s.textContent = parts.join(' · ');
+  s.classList.toggle('warn', !!(ctx.camp?.offline || pending || fc?.stale));
+}
+
+async function refreshForecast(force = false) {
+  try { ctx.forecast = await getForecast(ctx.center.lat, ctx.center.lon, { force }); }
+  catch (e) { console.warn(e); ctx.forecast = null; }
+  setStatus(); bus.dispatchEvent(new Event('forecast'));
+}
+
+function centerOf(camp) {
+  const pts = camp.stands.length ? camp.stands : [{ lat: window.CAMP_CONFIG.regionCenter[0], lon: window.CAMP_CONFIG.regionCenter[1] }];
+  return { lat: pts.reduce((a, s) => a + s.lat, 0) / pts.length, lon: pts.reduce((a, s) => a + s.lon, 0) / pts.length };
+}
+
+function loginScreen() {
+  return new Promise((resolve) => {
+    const ov = document.getElementById('overlay');
+    ov.className = 'overlay'; ov.hidden = false;
+    ov.innerHTML = `<form class="login fade-in">
+      <h1 style="font-size:32px">${esc(window.CAMP_CONFIG.campName)}</h1>
+      <p class="muted">Enter the camp passcode. You only do this once on each phone.</p>
+      <input type="password" autocomplete="current-password" inputmode="text" placeholder="Passcode" required>
+      <div class="error"></div>
+      <button class="btn block" type="submit">Open camp</button></form>`;
+    ov.querySelector('form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = ov.querySelector('button'), err = ov.querySelector('.error');
+      btn.disabled = true; err.textContent = '';
+      try { await data.signIn(ov.querySelector('input').value.trim()); ov.hidden = true; ov.innerHTML = ''; resolve(); }
+      catch (x) { err.textContent = x.message; btn.disabled = false; }
+    });
+  });
+}
+
+async function welcome() {
+  go('map');
+  const ov = document.getElementById('overlay');
+  ov.className = 'overlay transparent'; ov.hidden = false;
+  ov.innerHTML = `<div class="welcome-title fade-in"><h1>${esc(window.CAMP_CONFIG.campName)}</h1><p>Merry Christmas, ${esc(window.CAMP_CONFIG.hunterGreeting)}</p></div>`;
+  await mapView.flyIntro();
+  ov.insertAdjacentHTML('beforeend', `<div class="welcome-card fade-in">
+    <h2 style="font-size:22px">Your stands, on your land</h2>
+    <p class="muted small" style="margin:6px 0 12px">Every morning and evening this app checks the wind and tells you which stands to hunt, based on the winds <b>you</b> pick for each one.</p>
+    <button class="btn block" data-go="setup">Set up my stands</button>
+    <button class="btn secondary block" style="margin-top:8px" data-go="map">Look around first</button></div>`);
+  ov.querySelector('.welcome-card').addEventListener('click', async (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    ov.hidden = true; ov.innerHTML = '';
+    ctx.camp.settings = await data.saveSettings({ welcomed: true });
+    if (b.dataset.go === 'setup') openSetup(ctx);
+  });
+}
+
+async function start() {
+  document.querySelector('.tabbar').addEventListener('click', (e) => { const b = e.target.closest('button[data-tab]'); if (b) go(b.dataset.tab); });
+  await data.init();
+  if (!(await data.isSignedIn())) await loginScreen();
+  try { ctx.camp = await data.loadCamp(); }
+  catch (e) {
+    document.getElementById('view-today').innerHTML = `<div class="card"><h2>Can’t load the camp</h2><p class="muted">${esc(e.message)}</p><p class="small">Check your signal and reopen the app.</p></div>`;
+    go('today'); return;
+  }
+  ctx.center = centerOf(ctx.camp);
+  setStatus();
+  refreshForecast();
+  if (!ctx.camp.settings?.welcomed) await welcome();
+  else go((location.hash || '#today').slice(1));
+
+  // keep things fresh and flush offline saves when signal returns
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { refreshForecast(); data.flushOutbox().then(setStatus); } });
+  window.addEventListener('online', () => data.flushOutbox().then((n) => { if (n) toast(`Synced ${n} saved item${n > 1 ? 's' : ''}`); setStatus(); }));
+  setInterval(() => refreshForecast(), 30 * 60 * 1000);
+
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch((e) => console.warn('sw', e));
+}
+
+start();

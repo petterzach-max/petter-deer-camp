@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Petter Deer Camp</title>
+  <meta name="theme-color" content="#2f4b30">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Deer Camp">
+  <meta name="robots" content="noindex, nofollow">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>Petter Deer Camp</h1>
+    <button id="status" class="status" type="button" aria-live="polite"></button>
+  </header>
+
+  <main id="views">
+    <section id="view-today" class="view" data-tab="today" aria-label="Today"></section>
+    <section id="view-map" class="view view-full" data-tab="map" aria-label="Map"></section>
+    <section id="view-camera" class="view" data-tab="camera" aria-label="Camera"></section>
+    <section id="view-log" class="view" data-tab="log" aria-label="Log"></section>
+    <section id="view-patterns" class="view" data-tab="patterns" aria-label="Patterns"></section>
+  </main>
+
+  <nav class="tabbar" aria-label="Sections">
+    <button data-tab="today" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>
+      <span>Today</span></button>
+    <button data-tab="map" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2z"/><path d="M9 4v14M15 6v14"/></svg>
+      <span>Map</span></button>
+    <button data-tab="camera" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="3"/><circle cx="12" cy="11" r="3.5"/><circle cx="12" cy="17.5" r="1"/></svg>
+      <span>Camera</span></button>
+    <button data-tab="log" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h11a2 2 0 0 1 2 2v16H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
+      <span>Log</span></button>
+    <button data-tab="patterns" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+      <span>Patterns</span></button>
+  </nav>
+
+  <div id="overlay" class="overlay" hidden></div>
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <script src="config.js"></script>
+  <script src="vendor/leaflet/leaflet.js"></script>
+  <script src="vendor/suncalc/suncalc.js"></script>
+  <script src="vendor/supabase/supabase.js"></script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

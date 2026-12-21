@@ -1,0 +1,258 @@
+// Map: imagery, property boundary, Dad's stands and gates, live downwind scent cones, drag-to-fix, walk-in routes.
+import { scoreStand, scentCone, label16, downwindBearing } from '../wind.js';
+import { at } from '../weather.js';
+import { sitTimes, fmtTime } from '../astro.js';
+import { esc, shortName, STATUS_LABEL, STATUS_COLOR, toast } from '../ui.js';
+import { loadGrid, walkIn, fmtDist } from '../routes.js';
+
+const L = window.L;
+let el, ctx, map, layers = {}, markers = new Map(), when = 'now', editing = false, introDone = false, locWatch = null;
+let grid = null, gridSrc = null, routeStandId = null;
+
+// Public-domain imagery. NAIP 2022 at 60 cm (USDA, served by TxGIO) for close zooms; USGS for overview.
+const NAIP_URL = 'https://imagery.geographic.texas.gov/server/rest/services/NAIP/NAIP22_NCCIR_60cm/ImageServer/exportImage';
+const NaipLayer = L.TileLayer.extend({
+  getTileUrl(c) {
+    const W = 20037508.342789244, size = (2 * W) / 2 ** c.z;
+    const x0 = -W + c.x * size, y1 = W - c.y * size;
+    const bbox = [x0, y1 - size, x0 + size, y1].map((v) => v.toFixed(2)).join(',');
+    return `${NAIP_URL}?bbox=${bbox}&bboxSR=3857&imageSR=3857&size=512,512&format=jpg&f=image`;
+  },
+});
+
+export function mount(root, c) {
+  el = root; ctx = c;
+  el.innerHTML = `
+    <div id="map"></div>
+    <div class="map-ui">
+      <div class="seg" role="group" aria-label="Wind time">
+        <button data-when="now" aria-pressed="true">Now</button>
+        <button data-when="morning" aria-pressed="false">Morning</button>
+        <button data-when="evening" aria-pressed="false">Evening</button>
+      </div>
+    </div>
+    <div class="edit-banner" hidden>Drag a stand to its real spot. Tap the pencil when you’re done.</div>
+    <div class="map-wind" id="map-wind"></div>
+    <div class="route-card" hidden></div>
+    <div class="map-fab">
+      <button class="fab" data-act="locate" aria-label="Show where I am" aria-pressed="false"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="7.5"/></svg></button>
+      <button class="fab" data-act="home" aria-label="Show whole property"><svg viewBox="0 0 24 24"><path d="M4 11 12 4l8 7v9h-5v-6H9v6H4z"/></svg></button>
+      <button class="fab" data-act="layers" aria-label="Map layers"><svg viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5z"/><path d="m3 13 9 5 9-5"/></svg></button>
+      <button class="fab" data-act="edit" aria-label="Move stands" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/></svg></button>
+    </div>
+    <div class="layers-panel" hidden>
+      <label><input type="checkbox" data-layer="cones" checked> Scent cones</label>
+      <label><input type="checkbox" data-layer="boundary" checked> Property line (county)</label>
+      <label><input type="checkbox" data-layer="hand"> Dad’s hand-drawn line</label>
+      <label><input type="checkbox" data-layer="creeks" checked> Creeks</label>
+      <label><input type="checkbox" data-layer="trails" checked> Trails</label>
+      <label><input type="checkbox" data-layer="labels" checked> Stand names</label>
+    </div>`;
+
+  map = L.map(el.querySelector('#map'), { zoomControl: false, attributionControl: true, maxZoom: 19, zoomSnap: 0.25 });
+  ctx.map = map;
+  L.tileLayer('https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}', {
+    maxNativeZoom: 16, maxZoom: 19, attribution: 'USGS The National Map',
+  }).addTo(map);
+  new NaipLayer('', { minZoom: 13, maxZoom: 19, tileSize: 256, attribution: 'USDA NAIP 2022 via TxGIO',
+    bounds: [[25.8, -106.7], [36.6, -93.5]] }).addTo(map);
+
+  layers.boundary = L.layerGroup().addTo(map);
+  layers.hand = L.layerGroup();
+  layers.creeks = L.layerGroup().addTo(map);
+  layers.trails = L.layerGroup().addTo(map);
+  layers.cones = L.layerGroup().addTo(map);
+  layers.route = L.layerGroup().addTo(map);
+  layers.gates = L.layerGroup().addTo(map);
+  layers.stands = L.layerGroup().addTo(map);
+  layers.me = L.layerGroup().addTo(map);
+  ctx.showRoute = showRoute;
+
+  el.querySelector('.seg').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-when]'); if (!b) return;
+    when = b.dataset.when;
+    el.querySelectorAll('.seg button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    drawWind();
+    if (routeStandId != null) showRoute(routeStandId, { fit: false });
+  });
+  el.querySelector('.route-card').addEventListener('click', (e) => { if (e.target.closest('[data-act="close-route"]')) clearRoute(); });
+  el.querySelector('.map-fab').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-act]'); if (!b) return;
+    ({ edit: toggleEdit, home: fitProperty, layers: () => { el.querySelector('.layers-panel').hidden ^= 1; }, locate: () => toggleLocate(b) })[b.dataset.act]();
+  });
+  el.querySelector('.layers-panel').addEventListener('change', (e) => {
+    const k = e.target.dataset.layer; if (!k) return;
+    if (k === 'labels') { el.classList.toggle('no-labels', !e.target.checked); return; }
+    e.target.checked ? layers[k].addTo(map) : map.removeLayer(layers[k]);
+  });
+
+  ctx.bus.addEventListener('forecast', () => { drawWind(); if (routeStandId != null) showRoute(routeStandId, { fit: false }); });
+  ctx.bus.addEventListener('camp-changed', () => { drawStatic(); drawStands(); drawWind(); });
+  drawStatic();
+}
+
+export function show(params = {}) {
+  setTimeout(() => {
+    map.invalidateSize();
+    if (!introDone && !ctx.introRunning) { fitProperty(false); drawStands(); drawWind(); introDone = true; }
+    if (params.when && params.when !== when) {
+      when = params.when;
+      el.querySelectorAll('.seg button').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.when === when)));
+      drawWind();
+    }
+    if (params.routeTo != null) showRoute(params.routeTo);
+  }, 30);
+}
+
+function propertyBounds() {
+  const b = ctx.camp.boundary ? L.geoJSON(ctx.camp.boundary).getBounds() : L.latLngBounds(ctx.camp.stands.map((s) => [s.lat, s.lon]));
+  return b.pad(0.06);
+}
+function fitProperty(animate = true) { map.fitBounds(propertyBounds(), { animate }); }
+
+function drawStatic() {
+  const c = ctx.camp;
+  layers.boundary.clearLayers(); layers.hand.clearLayers(); layers.creeks.clearLayers(); layers.trails.clearLayers(); layers.gates.clearLayers();
+  if (c.boundary) L.geoJSON(c.boundary, { style: { color: '#f4e3a1', weight: 3, fill: false }, interactive: false }).addTo(layers.boundary);
+  if (c.boundaryHand) L.geoJSON(c.boundaryHand, { style: { color: '#ffffff', weight: 2.5, fill: false, dashArray: '6 6' }, interactive: false }).addTo(layers.hand);
+  if (c.creeks) L.geoJSON(c.creeks, { style: { color: '#5fb2e6', weight: 2.5, opacity: 0.9 }, interactive: false }).addTo(layers.creeks);
+  if (c.trails) L.geoJSON(c.trails, { style: { color: '#f2c27b', weight: 2.5, opacity: 0.85, dashArray: '2 6', lineCap: 'round' }, interactive: false }).addTo(layers.trails);
+  for (const g of c.gates) {
+    L.marker([g.lat, g.lon], { icon: L.divIcon({ className: '', html: '<div class="gate-pin"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }), keyboard: false })
+      .bindTooltip(esc(g.name), { permanent: true, direction: 'top', className: 'stand-label gate-label', offset: [0, -8] })
+      .addTo(layers.gates);
+  }
+}
+
+function windFor(w) {
+  const fc = ctx.forecast; if (!fc) return null;
+  const now = new Date();
+  if (w === 'now') return { h: at(fc, now.getTime()), label: 'Now' };
+  const s = sitTimes(now, ctx.center.lat, ctx.center.lon)[w];
+  return { h: at(fc, s.t.getTime()), label: `${w === 'morning' ? 'Morning' : 'Evening'} · ${s.day} ${fmtTime(s.t)}` };
+}
+
+function pinHtml(s, status, animate) {
+  const bg = s.kind === 'stand' ? STATUS_COLOR[status] || STATUS_COLOR.unset : '';
+  return `<div class="stand-pin ${s.kind === 'stand' ? '' : 'camp'} ${animate ? 'pop-in' : ''}" style="${bg ? `background:${bg}` : ''}">${s.number}</div>`;
+}
+
+export function drawStands({ animateDelay = 0 } = {}) {
+  layers.stands.clearLayers(); markers.clear();
+  const wf = windFor(when);
+  ctx.camp.stands.forEach((s, i) => {
+    const sc = s.kind === 'stand' && wf?.h ? scoreStand(s, wf.h.windFrom, wf.h.windMph) : { status: 'unset', reason: '' };
+    const add = () => {
+      const m = L.marker([s.lat, s.lon], {
+        draggable: editing, autoPan: true,
+        icon: L.divIcon({ className: '', html: pinHtml(s, sc.status, animateDelay > 0), iconSize: [30, 30], iconAnchor: [15, 15] }),
+      }).bindTooltip(esc(shortName(s.name)), { permanent: true, direction: 'right', className: 'stand-label', offset: [12, 0] });
+      m.bindPopup(() => popupHtml(s));
+      m.on('dragend', async () => {
+        const p = m.getLatLng(); s.lat = +p.lat.toFixed(6); s.lon = +p.lng.toFixed(6);
+        await ctx.data.saveStand(s); toast(`${shortName(s.name)} moved`); drawWind();
+      });
+      m.addTo(layers.stands); markers.set(s.id, m);
+    };
+    animateDelay > 0 ? setTimeout(add, i * animateDelay) : add();
+  });
+}
+
+function popupHtml(s) {
+  const wf = windFor(when);
+  if (s.kind !== 'stand') return `<h3>${esc(s.name)}</h3><div class="small muted">Camp</div>`;
+  const sc = wf?.h ? scoreStand(s, wf.h.windFrom, wf.h.windMph) : null;
+  return `<h3>${s.number}. ${esc(s.name)}</h3>
+    ${sc ? `<div><span class="chip" style="background:${STATUS_COLOR[sc.status]}">${STATUS_LABEL[sc.status]}</span> <span class="small muted">${esc(wf.label)}</span></div><p class="small" style="margin:6px 0">${esc(sc.reason)}</p>` : ''}
+    <div class="row" style="gap:6px">
+      <button class="btn secondary" style="min-height:40px;font-size:14px;flex:1;padding:0 8px" onclick="window.__camp.showRoute(${s.id})">Walk-in route</button>
+      <button class="btn" style="min-height:40px;font-size:14px;flex:1;padding:0 8px" onclick="window.__camp.go('log',{standId:${s.id}})">Log a sit</button>
+    </div>`;
+}
+
+export function drawWind() {
+  if (!map) return;
+  layers.cones.clearLayers();
+  const wf = windFor(when), box = el.querySelector('#map-wind');
+  if (!wf?.h || wf.h.windFrom == null) { box.innerHTML = ctx.forecast === null ? 'No forecast (no signal?)' : 'Loading wind…'; drawStands(); return; }
+  const { windFrom, windMph } = wf.h;
+  for (const s of ctx.camp.stands) {
+    if (s.kind !== 'stand') continue;
+    const sc = scoreStand(s, windFrom, windMph);
+    L.polygon(scentCone(s.lat, s.lon, windFrom, windMph ?? 5), {
+      color: STATUS_COLOR[sc.status], weight: 2, fillColor: STATUS_COLOR[sc.status], fillOpacity: 0.38, interactive: false,
+    }).addTo(layers.cones);
+  }
+  box.innerHTML = `<b>${label16(windFrom)} ${Math.round(windMph ?? 0)} mph</b><br><span class="tiny">${esc(wf.label)} · scent drifts ${label16(downwindBearing(windFrom))}</span>`;
+  if (!ctx.introRunning) drawStands();
+}
+
+function toggleEdit() {
+  editing = !editing;
+  el.querySelector('[data-act="edit"]').setAttribute('aria-pressed', String(editing));
+  el.querySelector('.edit-banner').hidden = !editing;
+  markers.forEach((m) => (editing ? m.dragging.enable() : m.dragging.disable()));
+  if (!editing) toast('Stand spots saved');
+}
+
+function toggleLocate(btn) {
+  if (locWatch != null) { navigator.geolocation.clearWatch(locWatch); locWatch = null; layers.me.clearLayers(); btn.setAttribute('aria-pressed', 'false'); return; }
+  if (!navigator.geolocation) return toast('Location not available');
+  btn.setAttribute('aria-pressed', 'true');
+  let first = true;
+  locWatch = navigator.geolocation.watchPosition((p) => {
+    layers.me.clearLayers();
+    const ll = [p.coords.latitude, p.coords.longitude];
+    L.circle(ll, { radius: p.coords.accuracy, color: '#2b7bd6', weight: 1, fillOpacity: 0.12, interactive: false }).addTo(layers.me);
+    L.circleMarker(ll, { radius: 7, color: '#fff', weight: 2.5, fillColor: '#2b7bd6', fillOpacity: 1 }).addTo(layers.me);
+    if (first) { map.setView(ll, Math.max(map.getZoom(), 16)); first = false; }
+  }, () => { toast('Couldn’t get your location'); btn.setAttribute('aria-pressed', 'false'); locWatch = null; }, { enableHighAccuracy: true, maximumAge: 10000 });
+}
+
+/** Christmas-morning intro: fly in from the region, then pop the stands in one at a time. */
+export function flyIntro() {
+  return new Promise((resolve) => {
+    ctx.introRunning = true; introDone = true; el.classList.add('intro');
+    layers.stands.clearLayers(); layers.cones.clearLayers(); map.removeLayer(layers.gates);
+    map.invalidateSize();
+    map.setView(window.CAMP_CONFIG.regionCenter, 10, { animate: false });
+    setTimeout(() => {
+      map.flyToBounds(propertyBounds(), { duration: 4.5 });
+      map.once('moveend', () => {
+        drawStands({ animateDelay: 420 });
+        setTimeout(() => { layers.gates.addTo(map); ctx.introRunning = false; el.classList.remove('intro'); drawWind(); resolve(); }, ctx.camp.stands.length * 420 + 500);
+      });
+    }, 900);
+  });
+}
+
+// ---------- walk-in routes ----------
+function clearRoute() { routeStandId = null; layers.route.clearLayers(); el.querySelector('.route-card').hidden = true; }
+
+export function showRoute(standId, { fit = true } = {}) {
+  if (!map) return;
+  if (gridSrc !== ctx.camp.costGrid) { grid = loadGrid(ctx.camp.costGrid); gridSrc = ctx.camp.costGrid; }
+  const card = el.querySelector('.route-card'), s = ctx.camp.stands.find((x) => x.id === standId);
+  map.closePopup(); layers.route.clearLayers(); routeStandId = standId;
+  const closeBtn = '<button class="link" data-act="close-route" aria-label="Close route">✕</button>';
+  if (!grid) { card.hidden = false; card.innerHTML = `<div class="spread"><span>Walk-in routes need the property map data.</span>${closeBtn}</div>`; return; }
+  const wf = windFor(when), h = wf?.h;
+  const r = walkIn(grid, s, ctx.camp.gates, h?.windFrom, h?.windMph);
+  if (!r) { card.hidden = false; card.innerHTML = `<div class="spread"><span>No route found to ${esc(s.name)}.</span>${closeBtn}</div>`; return; }
+  const line = (rt, style) => L.polyline(rt.coords, { interactive: false, ...style }).addTo(layers.route);
+  const main = r.windSmart || r.shortest, color = main.exposedM > 25 ? '#e0a030' : '#3b7a3a';
+  if (r.windSmart) line(r.shortest, { color: '#b23a2a', weight: 3, opacity: 0.85, dashArray: '6 8' });
+  line(main, { color: '#fff', weight: 7, opacity: 0.9 });
+  line(main, { color, weight: 4.5, opacity: 1 });
+  L.circleMarker([main.gate.lat, main.gate.lon], { radius: 12, color: '#fff', weight: 3, fill: false, interactive: false }).addTo(layers.route);
+  const calm = h?.windMph != null && h.windMph < 3;
+  const scentNote = (rt) => (rt.exposedM > 25 ? `your scent drifts onto the stand for about ${fmtDist(rt.exposedM)}` : 'your scent stays off the stand');
+  card.hidden = false;
+  card.innerHTML = `<div class="spread"><b>${s.number}. ${esc(shortName(s.name))}</b>${closeBtn}</div>
+    <div class="small muted">${esc(wf?.label || '')}${h?.windFrom != null ? ` · ${label16(h.windFrom)} ${Math.round(h.windMph ?? 0)} mph` : ''}</div>
+    ${calm ? '<div class="small c-risky">Light and variable wind. Scent may swirl whichever way you go.</div>' : ''}
+    <div class="route-line"><i style="background:${color}"></i><div><b>${r.windSmart ? 'Wind-smart: ' : ''}from ${esc(main.gate.name)}</b> · ${fmtDist(main.lengthM)}<br><span class="small muted">${calm ? 'Easiest walk in' : scentNote(main)}</span></div></div>
+    ${r.windSmart ? `<div class="route-line"><i class="dash"></i><div><b>Shortest: from ${esc(r.shortest.gate.name)}</b> · ${fmtDist(r.shortest.lengthM)}<br><span class="small muted">${scentNote(r.shortest)}</span></div></div>` : ''}
+    <div class="tiny" style="margin-top:6px">Follows open ground and avoids timber and creek crossings, based on aerial imagery. You know the real trails.</div>`;
+  if (fit) map.fitBounds(L.latLngBounds([...main.coords, ...(r.windSmart ? r.shortest.coords : [])]).pad(0.2), { paddingBottomRight: [50, 190], paddingTopLeft: [0, 50] });
+}

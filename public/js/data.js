@@ -1,0 +1,186 @@
+// Data layer. Two backends behind one interface:
+//  - 'supabase': the real thing (shared camp account, RLS-protected tables)
+//  - 'local':    development only, reads ../private/camp.geojson and keeps edits in localStorage
+// Everything the app loads is cached locally so the app still opens with no signal at camp.
+
+const cfg = window.CAMP_CONFIG;
+const LS = {
+  camp: 'camp.cache.v1', edits: 'camp.local.edits.v1', settings: 'camp.local.settings.v1',
+  sits: 'camp.local.sits.v1', queue: 'camp.outbox.v1',
+};
+const read = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const write = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+
+let sb = null;
+export const mode = () => (cfg.supabaseUrl && cfg.supabaseAnonKey ? 'supabase' : 'local');
+
+export async function init() {
+  if (mode() === 'supabase') {
+    sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
+      auth: { persistSession: true, autoRefreshToken: true, storageKey: 'camp.auth' },
+    });
+  }
+}
+
+export async function isSignedIn() {
+  if (mode() === 'local') return true;
+  const { data } = await sb.auth.getSession();
+  return !!data.session;
+}
+
+export async function signIn(passcode) {
+  const { error } = await sb.auth.signInWithPassword({ email: cfg.campEmail, password: passcode });
+  if (error) throw new Error(error.message === 'Invalid login credentials' ? 'That passcode didn’t work.' : error.message);
+}
+
+// ---------- camp (stands, gates, boundary, settings) ----------
+
+function fromGeojson(fc) {
+  const stands = [], gates = [];
+  let boundary = null, boundaryHand = null, trails = null, creeks = null;
+  for (const f of fc.features) {
+    const p = f.properties, g = f.geometry;
+    if (p.kind === 'stand' || p.kind === 'camp' || p.kind === 'poi') {
+      stands.push({ id: p.number, number: p.number, name: p.name, kind: p.kind, lat: g.coordinates[1], lon: g.coordinates[0], good: p.good || [], bad: p.bad || [] });
+    } else if (p.kind === 'gate') {
+      gates.push({ id: gates.length + 1, name: p.name, lat: g.coordinates[1], lon: g.coordinates[0] });
+    } else if (p.kind === 'boundary_parcel') boundary = f;
+    else if (p.kind === 'boundary_hand') boundaryHand = f;
+    else if (p.kind === 'trails') trails = f;
+    else if (p.kind === 'creeks') creeks = f;
+  }
+  return { stands: stands.sort((a, b) => a.number - b.number), gates, boundary, boundaryHand, trails, creeks };
+}
+
+export async function loadCamp() {
+  try {
+    let camp;
+    if (mode() === 'local') {
+      const r = await fetch(cfg.devDataUrl, { cache: 'no-store' });
+      if (!r.ok) throw new Error(`dev data ${r.status}`);
+      camp = fromGeojson(await r.json());
+      const edits = read(LS.edits, {});
+      camp.stands = camp.stands.map((s) => ({ ...s, ...(edits[s.id] || {}) }));
+      camp.settings = read(LS.settings, {});
+      try { const g = await fetch(cfg.devGridUrl, { cache: 'no-store' }); camp.costGrid = g.ok ? await g.json() : null; } catch { camp.costGrid = null; }
+    } else {
+      const [st, gt, pr] = await Promise.all([
+        sb.from('stands').select('*').order('number'),
+        sb.from('gates').select('*').order('name'),
+        sb.from('property').select('*').eq('id', 1).single(),
+      ]);
+      for (const r of [st, gt, pr]) if (r.error) throw r.error;
+      camp = {
+        stands: st.data.map((s) => ({ id: s.id, number: s.number, name: s.name, kind: s.kind, lat: s.lat, lon: s.lon,
+          good: s.good_wind_sectors || [], bad: s.bad_wind_sectors || [], notes: s.notes, active: s.active })),
+        gates: gt.data, boundary: pr.data.boundary_geojson, boundaryHand: pr.data.boundary_hand_geojson,
+        trails: pr.data.trails_geojson, creeks: pr.data.creeks_geojson, costGrid: pr.data.cost_grid || null, settings: pr.data.settings || {},
+      };
+    }
+    write(LS.camp, camp);
+    return camp;
+  } catch (e) {
+    const cached = read(LS.camp, null);
+    if (cached) return { ...cached, offline: true };
+    throw e;
+  }
+}
+
+export async function saveStand(stand) {
+  const patch = { lat: stand.lat, lon: stand.lon, good: stand.good, bad: stand.bad };
+  const cache = read(LS.camp, null);
+  if (cache) { cache.stands = cache.stands.map((s) => (s.id === stand.id ? { ...s, ...patch } : s)); write(LS.camp, cache); }
+  if (mode() === 'local') {
+    const edits = read(LS.edits, {}); edits[stand.id] = { ...(edits[stand.id] || {}), ...patch }; write(LS.edits, edits);
+    return;
+  }
+  await queueOrRun({ op: 'stand', id: stand.id, row: { lat: stand.lat, lon: stand.lon, good_wind_sectors: stand.good, bad_wind_sectors: stand.bad } });
+}
+
+export async function saveSettings(patch) {
+  const cache = read(LS.camp, null);
+  const merged = { ...(cache?.settings || {}), ...patch };
+  if (cache) { cache.settings = merged; write(LS.camp, cache); }
+  if (mode() === 'local') { write(LS.settings, { ...read(LS.settings, {}), ...patch }); return merged; }
+  await queueOrRun({ op: 'settings', row: merged });
+  return merged;
+}
+
+// ---------- sits ----------
+
+export async function addSit(sit) {
+  const row = { ...sit, client_id: sit.client_id || crypto.randomUUID() };
+  const local = read(LS.sits, []); local.unshift(row); write(LS.sits, local.slice(0, 500)); // always keep a local copy
+  if (mode() === 'supabase') await queueOrRun({ op: 'sit', row });
+  return row;
+}
+
+export async function listSits(limit = 200) {
+  if (mode() === 'local') return read(LS.sits, []).slice(0, limit);
+  try {
+    const { data, error } = await sb.from('sits').select('*').order('started_at', { ascending: false }).limit(limit);
+    if (error) throw error;
+    const pending = read(LS.queue, []).filter((q) => q.op === 'sit').map((q) => ({ ...q.row, pending: true }));
+    return [...pending, ...data];
+  } catch {
+    return read(LS.sits, []).slice(0, limit);
+  }
+}
+
+// ---------- photos (private storage bucket) ----------
+
+const BUCKET = 'camp-private';
+
+/** Upload a JPEG blob; returns its storage path. Local mode keeps a small data URL instead. */
+export async function uploadPhoto(blob, path) {
+  if (mode() === 'local') {
+    return await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(blob); });
+  }
+  const { error } = await sb.storage.from(BUCKET).upload(path, blob, { contentType: 'image/jpeg', upsert: true });
+  if (error) throw error;
+  return path;
+}
+
+/** Short-lived URL for a private photo path (or the data URL itself in local mode). */
+export async function photoUrl(path) {
+  if (!path) return null;
+  if (path.startsWith('data:') || path.startsWith('http') || path.startsWith('/') || path.startsWith('.')) return path;
+  const { data, error } = await sb.storage.from(BUCKET).createSignedUrl(path, 3600);
+  if (error) throw error;
+  return data.signedUrl;
+}
+
+/** Demo / camera photos listed in the photos table (camera tab). */
+export async function listPhotos(limit = 60) {
+  if (mode() === 'local') return [];
+  const { data, error } = await sb.from('photos').select('*').order('captured_at', { ascending: false }).limit(limit);
+  if (error) throw error;
+  return data;
+}
+
+// ---------- offline outbox (weak signal at camp) ----------
+
+async function run(item) {
+  let r;
+  if (item.op === 'sit') r = await sb.from('sits').upsert(item.row, { onConflict: 'client_id', ignoreDuplicates: true });
+  else if (item.op === 'stand') r = await sb.from('stands').update(item.row).eq('id', item.id);
+  else if (item.op === 'settings') r = await sb.from('property').update({ settings: item.row }).eq('id', 1);
+  if (r?.error) throw r.error;
+}
+
+async function queueOrRun(item) {
+  try { await run(item); } catch (e) {
+    console.warn('queued for later', e);
+    const q = read(LS.queue, []); q.push(item); write(LS.queue, q);
+  }
+}
+
+export async function flushOutbox() {
+  if (mode() !== 'supabase') return 0;
+  const q = read(LS.queue, []); const left = [];
+  for (const item of q) { try { await run(item); } catch { left.push(item); } }
+  write(LS.queue, left);
+  return q.length - left.length;
+}
+
+export const pendingCount = () => read(LS.queue, []).length;
