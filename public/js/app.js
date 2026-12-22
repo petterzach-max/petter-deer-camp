@@ -79,12 +79,14 @@ function loginScreen() {
 // by the status-bar height, leaving a blank strip under the tabs.
 function replayWelcome() { localStorage.removeItem(WELCOMED_KEY); return welcome(); }
 
-// iOS bug guard: if a home-screen app reports a viewport shorter than the screen
-// (portrait iPhone only), stretch the fixed bars back down to the real bottom.
+// iOS bug (WebKit 313800): some iPhones draw a home-screen app's window ~60 pt shorter than
+// the screen and paint the leftover strip themselves, where the page can't reach. When that
+// happens, drop the home-bar padding (the home bar is in that strip) and let the tab bar
+// match the strip's color so the bottom reads as one piece.
 function fitStandaloneScreen() {
   const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
   const gap = standalone && /iPhone/.test(navigator.userAgent) && innerHeight > innerWidth ? screen.height - innerHeight : 0;
-  document.documentElement.style.setProperty('--vfix', `${gap > 0 && gap <= 100 ? gap : 0}px`);
+  document.documentElement.classList.toggle('short-view', gap >= 20 && gap <= 100);
 }
 
 async function welcome() {
