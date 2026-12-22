@@ -10,6 +10,7 @@ const L = window.L;
 let el, ctx, map, layers = {}, markers = new Map(), when = 'now', editing = false, introDone = false, locWatch = null;
 let grid = null, gridSrc = null, routeStandId = null, usgsLayer, naipLayer, leafLayer = null, leafManifest = null;
 const IMAGERY_KEY = 'camp.imagery.v1'; // 'leafoff' (default when available) or 'summer'
+const LAYERS_KEY = 'camp.layers.v1';   // show/hide choices from the layers panel, per phone
 
 // Leaf-off 3-inch tiles rendered once into private camp storage (see tools/build_leafoff_tiles.py).
 const PrivateTileLayer = L.GridLayer.extend({
@@ -66,12 +67,14 @@ export function mount(root, c) {
         <label><input type="radio" name="imagery" value="leafoff"> Leaf-off 2020 (sharpest)</label>
         <label><input type="radio" name="imagery" value="summer"> Summer 2022</label>
       </div>
+      <label><input type="checkbox" data-layer="stands" checked> Stands</label>
+      <label><input type="checkbox" data-layer="labels" checked> Stand names</label>
+      <label><input type="checkbox" data-layer="gates" checked> Gates</label>
       <label><input type="checkbox" data-layer="cones" checked> Scent cones</label>
       <label><input type="checkbox" data-layer="boundary" checked> Property line (county)</label>
       <label><input type="checkbox" data-layer="hand"> Dad’s hand-drawn line</label>
       <label><input type="checkbox" data-layer="creeks" checked> Creeks</label>
       <label><input type="checkbox" data-layer="trails" checked> Trails</label>
-      <label><input type="checkbox" data-layer="labels" checked> Stand names</label>
       <label><input type="checkbox" data-layer="sign" checked> Deer sign</label>
       <label><input type="checkbox" data-layer="tracks" checked> Blood trails</label>
       <label><input type="checkbox" data-layer="cams" checked> Trail cameras</label>
@@ -101,6 +104,7 @@ export function mount(root, c) {
   layers.live = L.layerGroup().addTo(map);
   layers.rings = L.layerGroup().addTo(map);
   layers.cams = L.layerGroup().addTo(map);
+  restoreLayerChoices();
   ctx.bus.addEventListener('camera-spots', () => drawCameraSpots(ctx.cameraSpots));
   loadCameraSpots();
   ctx.ringsAt = ringsAt;
@@ -126,8 +130,9 @@ export function mount(root, c) {
   el.querySelector('.layers-panel').addEventListener('change', (e) => {
     if (e.target.name === 'imagery') { localStorage.setItem(IMAGERY_KEY, e.target.value); applyImagery(); return; }
     const k = e.target.dataset.layer; if (!k) return;
-    if (k === 'labels') { el.classList.toggle('no-labels', !e.target.checked); return; }
-    e.target.checked ? layers[k].addTo(map) : map.removeLayer(layers[k]);
+    setLayerShown(k, e.target.checked);
+    const saved = layerChoices(); saved[k] = e.target.checked;
+    localStorage.setItem(LAYERS_KEY, JSON.stringify(saved));
   });
 
   ctx.bus.addEventListener('forecast', () => { drawWind(); if (routeStandId != null) showRoute(routeStandId, { fit: false }); });
@@ -262,6 +267,7 @@ export function drawWind() {
 
 function toggleEdit() {
   editing = !editing;
+  if (editing && !layerShown('stands')) { setLayerShown('stands', true); el.querySelector('[data-layer="stands"]').checked = true; }
   el.querySelector('[data-act="edit"]').setAttribute('aria-pressed', String(editing));
   el.querySelector('.edit-banner').hidden = !editing;
   markers.forEach((m) => (editing ? m.dragging.enable() : m.dragging.disable()));
@@ -282,6 +288,23 @@ function toggleLocate(btn) {
   }, () => { toast('Couldn’t get your location'); btn.setAttribute('aria-pressed', 'false'); locWatch = null; }, { enableHighAccuracy: true, maximumAge: 10000 });
 }
 
+function layerChoices() { try { return JSON.parse(localStorage.getItem(LAYERS_KEY)) || {}; } catch { return {}; } }
+function layerShown(k) { const v = layerChoices()[k]; return v === undefined ? k !== 'hand' : v; }
+function setLayerShown(k, on) {
+  if (k === 'labels') { el.classList.toggle('no-labels', !on); return; }
+  if (!layers[k]) return;
+  on ? layers[k].addTo(map) : map.removeLayer(layers[k]);
+}
+/** Put back the show/hide choices this phone made last time. */
+function restoreLayerChoices() {
+  const saved = layerChoices();
+  for (const [k, on] of Object.entries(saved)) {
+    const box = el.querySelector(`.layers-panel [data-layer="${k}"]`);
+    if (!box) continue;
+    box.checked = on; setLayerShown(k, on);
+  }
+}
+
 /** Christmas-morning intro: fly in from the region, then pop the stands in one at a time. */
 export function flyIntro() {
   return new Promise((resolve) => {
@@ -293,7 +316,7 @@ export function flyIntro() {
       map.flyToBounds(propertyBounds(), { duration: 4.5 });
       map.once('moveend', () => {
         drawStands({ animateDelay: 420 });
-        setTimeout(() => { layers.gates.addTo(map); ctx.introRunning = false; el.classList.remove('intro'); drawWind(); resolve(); }, ctx.camp.stands.length * 420 + 500);
+        setTimeout(() => { if (layerShown('gates')) layers.gates.addTo(map); ctx.introRunning = false; el.classList.remove('intro'); drawWind(); resolve(); }, ctx.camp.stands.length * 420 + 500);
       });
     }, 900);
   });

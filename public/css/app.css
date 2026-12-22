@@ -122,8 +122,8 @@ button { font: inherit; color: inherit; }
 .fab[aria-pressed="true"] { background: var(--rust); color: #fff; }
 .map-wind { position: absolute; z-index: 600; left: 10px; bottom: 14px; background: rgba(251,247,236,.95); border-radius: 12px; padding: 8px 10px; box-shadow: 0 1px 4px rgba(0,0,0,.25); font-size: 13px; max-width: 62%; }
 .map-wind b { font-family: var(--serif); font-size: 16px; }
-.layers-panel { position: absolute; z-index: 700; right: 64px; bottom: 14px; background: var(--card); border-radius: 12px; padding: 10px 12px; box-shadow: 0 2px 10px rgba(0,0,0,.3); font-size: 14px; }
-.layers-panel label { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
+.layers-panel { position: absolute; z-index: 700; right: 64px; bottom: 14px; max-height: calc(100% - 28px); overflow-y: auto; -webkit-overflow-scrolling: touch; background: var(--card); border-radius: 12px; padding: 10px 12px; box-shadow: 0 2px 10px rgba(0,0,0,.3); font-size: 14px; }
+.layers-panel label { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
 .layers-panel input { width: 20px; height: 20px; accent-color: var(--forest); }
 .edit-banner { position: absolute; z-index: 650; left: 10px; right: 10px; top: 58px; background: var(--rust); color: #fff; border-radius: 10px; padding: 8px 12px; font-size: 14px; }
 
