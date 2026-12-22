@@ -26,6 +26,10 @@
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; height: 100%; background: var(--paper); color: var(--ink); font: 16px/1.4 var(--sans); }
+/* Newer iPhones pick the status-bar tint and text color by sampling the page itself
+   (the fixed top bar doesn't count), so paint the page green under the top bar too.
+   Otherwise iOS sees cream and lays a pale haze with dark text over the green bar. */
+body { background: linear-gradient(to bottom, var(--forest) 0, var(--forest) calc(var(--safe-top) + var(--top-h)), var(--paper) 0) no-repeat, var(--paper); }
 body { overscroll-behavior: none; }
 h1, h2, h3 { font-family: var(--serif); font-weight: 600; color: var(--forest); margin: 0; }
 button { font: inherit; color: inherit; }
