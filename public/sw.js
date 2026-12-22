@@ -1,5 +1,5 @@
 // Service worker: offline app shell, cached map tiles (weak signal at camp), and push notifications.
-const VERSION = 'v15';
+const VERSION = 'v16';
 const SHELL = `shell-${VERSION}`;
 const TILES = 'tiles-v1';
 const MAX_TILES = 4000;

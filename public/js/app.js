@@ -86,7 +86,14 @@ function replayWelcome() { localStorage.removeItem(WELCOMED_KEY); return welcome
 function fitStandaloneScreen() {
   const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
   const gap = standalone && /iPhone/.test(navigator.userAgent) && innerHeight > innerWidth ? screen.height - innerHeight : 0;
-  document.documentElement.classList.toggle('short-view', gap >= 20 && gap <= 100);
+  // Only when the page runs under the status bar (top inset > 0). With a solid status bar the
+  // window is legitimately shorter by the status bar, and the home bar is inside it.
+  document.documentElement.classList.toggle('short-view', gap >= 20 && gap <= 100 && safeTop() > 0);
+}
+function safeTop() {
+  const p = document.createElement('div');
+  p.style.cssText = 'position:fixed;visibility:hidden;height:env(safe-area-inset-top,0px)';
+  document.body.appendChild(p); const h = p.offsetHeight; p.remove(); return h;
 }
 
 async function welcome() {
