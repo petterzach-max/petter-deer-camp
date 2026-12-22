@@ -49,7 +49,7 @@ export function openSettings(ctx) {
       ctx.camp.settings = await ctx.data.saveSettings({ hunters }); toast(`Added ${name}`); return render();
     }
     if (b.hasAttribute('data-setup')) { close(); return ctx.openSetup(); }
-    if (b.hasAttribute('data-replay')) { localStorage.removeItem('camp.welcomed.v1'); location.hash = '#today'; location.reload(); }
+    if (b.hasAttribute('data-replay')) { close(); return ctx.replayWelcome(); }
   };
   render();
 }

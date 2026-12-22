@@ -15,7 +15,7 @@ const VIEWS = { today, map: mapView, camera, log, patterns };
 const WELCOMED_KEY = 'camp.welcomed.v1'; // device-local on purpose: the camp account is shared
 const mounted = new Set();
 const bus = new EventTarget();
-const ctx = { bus, data, camp: null, forecast: undefined, center: null, introRunning: false, checkins: [], go, openSetup: () => openSetup(ctx), refreshForecast, refreshCheckins };
+const ctx = { bus, data, camp: null, forecast: undefined, center: null, introRunning: false, checkins: [], go, openSetup: () => openSetup(ctx), refreshForecast, refreshCheckins, replayWelcome };
 window.__camp = ctx; // used by map popups
 
 function go(tab, params = {}) {
@@ -75,6 +75,18 @@ function loginScreen() {
   });
 }
 
+// Replay in place: a page reload in a home-screen app can make iOS shrink the screen
+// by the status-bar height, leaving a blank strip under the tabs.
+function replayWelcome() { localStorage.removeItem(WELCOMED_KEY); return welcome(); }
+
+// iOS bug guard: if a home-screen app reports a viewport shorter than the screen
+// (portrait iPhone only), stretch the fixed bars back down to the real bottom.
+function fitStandaloneScreen() {
+  const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  const gap = standalone && /iPhone/.test(navigator.userAgent) && innerHeight > innerWidth ? screen.height - innerHeight : 0;
+  document.documentElement.style.setProperty('--vfix', `${gap > 0 && gap <= 100 ? gap : 0}px`);
+}
+
 async function welcome() {
   go('map');
   const ov = document.getElementById('overlay');
@@ -95,6 +107,9 @@ async function welcome() {
 
 async function start() {
   applyTextSize();
+  fitStandaloneScreen();
+  addEventListener('resize', fitStandaloneScreen);
+  document.addEventListener('visibilitychange', fitStandaloneScreen);
   document.querySelector('.tabbar').addEventListener('click', (e) => { const b = e.target.closest('button[data-tab]'); if (b) go(b.dataset.tab); });
   document.getElementById('settings-btn').addEventListener('click', () => ctx.camp && openSettings(ctx));
   await data.init();

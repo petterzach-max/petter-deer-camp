@@ -22,6 +22,7 @@
   --top-h: 48px;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --vfix: 0px; /* set by app.js when iOS reports a too-short screen */
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -43,7 +44,7 @@ button { font: inherit; color: inherit; }
 .status.warn { color: #ffcf8a; }
 
 .tabbar {
-  position: fixed; inset: auto 0 0 0; z-index: 1000;
+  position: fixed; inset: auto 0 calc(0px - var(--vfix)) 0; z-index: 1000;
   height: calc(var(--tabbar-h) + var(--safe-bottom)); padding-bottom: var(--safe-bottom);
   display: grid; grid-template-columns: repeat(5, 1fr);
   background: var(--card); border-top: 1px solid var(--line);
@@ -52,7 +53,7 @@ button { font: inherit; color: inherit; }
 .tabbar svg { width: 25px; height: 25px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .tabbar button[aria-current="page"] { color: var(--forest); font-weight: 600; }
 
-#views { position: fixed; inset: calc(var(--top-h) + var(--safe-top)) 0 calc(var(--tabbar-h) + var(--safe-bottom)) 0; }
+#views { position: fixed; inset: calc(var(--top-h) + var(--safe-top)) 0 calc(var(--tabbar-h) + var(--safe-bottom) - var(--vfix)) 0; }
 .view { position: absolute; inset: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 14px 14px 28px; display: none; }
 .view.active { display: block; }
 .view-full { padding: 0; overflow: hidden; }
@@ -146,7 +147,7 @@ button { font: inherit; color: inherit; }
 .leaflet-container .leaflet-control-attribution { font-size: 9.5px; background: rgba(251,247,236,.75); }
 
 /* ---------- Overlay (welcome, setup, login) ---------- */
-.overlay { position: fixed; inset: 0; z-index: 2000; background: var(--paper); overflow-y: auto; padding: calc(var(--safe-top) + 18px) 18px calc(var(--safe-bottom) + 18px); }
+.overlay { position: fixed; inset: 0 0 calc(0px - var(--vfix)) 0; z-index: 2000; background: var(--paper); overflow-y: auto; padding: calc(var(--safe-top) + 18px) 18px calc(var(--safe-bottom) + 18px); }
 .overlay.transparent { background: transparent; pointer-events: none; }
 .overlay.transparent > * { pointer-events: auto; }
 .welcome-card { position: absolute; left: 16px; right: 16px; bottom: calc(var(--safe-bottom) + 20px); background: rgba(251,247,236,.97); border-radius: 18px; padding: 18px; box-shadow: 0 4px 20px rgba(0,0,0,.35); text-align: center; }
@@ -207,7 +208,7 @@ button { font: inherit; color: inherit; }
 .bars .track { height: 12px; background: var(--paper-2); border-radius: 999px; overflow: hidden; }
 .bars .fill { height: 100%; background: var(--forest-2); }
 
-.toast { position: fixed; z-index: 3000; left: 50%; transform: translateX(-50%); bottom: calc(var(--tabbar-h) + var(--safe-bottom) + 14px); background: var(--ink); color: var(--paper); padding: 10px 16px; border-radius: 12px; font-size: 14px; box-shadow: 0 2px 10px rgba(0,0,0,.3); max-width: 90vw; }
+.toast { position: fixed; z-index: 3000; left: 50%; transform: translateX(-50%); bottom: calc(var(--tabbar-h) + var(--safe-bottom) + 14px - var(--vfix)); background: var(--ink); color: var(--paper); padding: 10px 16px; border-radius: 12px; font-size: 14px; box-shadow: 0 2px 10px rgba(0,0,0,.3); max-width: 90vw; }
 
 @media (prefers-reduced-motion: reduce) { .pop-in, .fade-in, .label-in { animation: none; } .pop-in::after { display: none; } }
 
