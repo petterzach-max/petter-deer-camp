@@ -1,12 +1,12 @@
 // Service worker: offline app shell, cached map tiles (weak signal at camp), and push notifications.
-const VERSION = 'v9';
+const VERSION = 'v10';
 const SHELL = `shell-${VERSION}`;
 const TILES = 'tiles-v1';
 const MAX_TILES = 4000;
 const SHELL_FILES = [
   './', 'index.html', 'config.js', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/data.js', 'js/weather.js', 'js/astro.js', 'js/wind.js', 'js/ui.js', 'js/routes.js',
-  'js/views/today.js', 'js/views/map.js', 'js/views/camera.js', 'js/views/log.js', 'js/views/patterns.js', 'js/views/setup.js', 'js/views/checkin.js', 'js/views/settings.js', 'js/views/fieldtools.js', 'js/outlook.js', 'js/views/compass.js',
+  'js/views/today.js', 'js/views/map.js', 'js/views/camera.js', 'js/views/log.js', 'js/views/patterns.js', 'js/views/setup.js', 'js/views/intro.js', 'js/views/checkin.js', 'js/views/settings.js', 'js/views/fieldtools.js', 'js/outlook.js', 'js/views/compass.js',
   'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css', 'vendor/suncalc/suncalc.js', 'vendor/supabase/supabase.js',
   'icons/icon-192.png', 'icons/apple-touch-icon.png',
 ];

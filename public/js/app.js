@@ -8,6 +8,7 @@ import * as camera from './views/camera.js';
 import * as log from './views/log.js';
 import * as patterns from './views/patterns.js';
 import { openSetup } from './views/setup.js';
+import { playIntro } from './views/intro.js';
 import { openSettings, applyTextSize } from './views/settings.js';
 
 const VIEWS = { today, map: mapView, camera, log, patterns };
@@ -77,9 +78,8 @@ function loginScreen() {
 async function welcome() {
   go('map');
   const ov = document.getElementById('overlay');
+  await playIntro(ctx, mapView);
   ov.className = 'overlay transparent'; ov.hidden = false;
-  ov.innerHTML = `<div class="welcome-title fade-in"><h1>${esc(window.CAMP_CONFIG.campName)}</h1><p>Merry Christmas, ${esc(window.CAMP_CONFIG.hunterGreeting)}</p></div>`;
-  await mapView.flyIntro();
   ov.insertAdjacentHTML('beforeend', `<div class="welcome-card fade-in">
     <h2 style="font-size:22px">Your stands, on your land</h2>
     <p class="muted small" style="margin:6px 0 12px">Every morning and evening this app checks the wind and tells you which stands to hunt, based on the winds <b>you</b> pick for each one.</p>

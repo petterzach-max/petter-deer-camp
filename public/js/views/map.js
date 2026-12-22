@@ -87,7 +87,7 @@ export function mount(root, c) {
   // crossOrigin: tiles load in CORS mode so the service worker can store them for offline use
   // (both imagery servers send Access-Control-Allow-Origin). NAIP is 60 cm, so z17 is its real detail.
   usgsLayer = L.tileLayer(USGS_URL, { maxNativeZoom: 16, maxZoom: 19, attribution: 'USGS The National Map', crossOrigin: true }).addTo(map);
-  naipLayer = new NaipLayer('', { minZoom: 13, maxNativeZoom: 17, maxZoom: 19, tileSize: 256, attribution: 'USDA NAIP 2022 via TxGIO',
+  naipLayer = new NaipLayer('', { className: 'hires', minZoom: 13, maxNativeZoom: 17, maxZoom: 19, tileSize: 256, attribution: 'USDA NAIP 2022 via TxGIO',
     bounds: [[25.8, -106.7], [36.6, -93.5]], crossOrigin: true }).addTo(map);
 
   layers.boundary = L.layerGroup().addTo(map);
@@ -146,7 +146,7 @@ export function mount(root, c) {
 async function setupLeafOff() {
   leafManifest = await ctx.data.privateTileManifest();
   if (!leafManifest?.tiles?.length) return;
-  leafLayer = new PrivateTileLayer({ has: new Set(leafManifest.tiles), tileSize: 256, minZoom: 14, maxNativeZoom: 19, maxZoom: 19, zIndex: 2,
+  leafLayer = new PrivateTileLayer({ className: 'hires', has: new Set(leafManifest.tiles), tileSize: 256, minZoom: 14, maxNativeZoom: 19, maxZoom: 19, zIndex: 2,
     attribution: 'StratMap 2020 leaf-off · TxGIO/CAPCOG' });
   leafLayer.on('tileunload', (e) => { if (e.tile.src?.startsWith('blob:')) URL.revokeObjectURL(e.tile.src); });
   el.querySelector('.imagery-pick').hidden = false;
@@ -225,6 +225,7 @@ export function drawStands({ animateDelay = 0 } = {}) {
         await ctx.data.saveStand(s); toast(`${shortName(s.name)} moved`); drawWind();
       });
       m.addTo(layers.stands); markers.set(s.id, m);
+      if (animateDelay > 0) m.getTooltip()?.getElement()?.classList.add('label-in');
     };
     animateDelay > 0 ? setTimeout(add, i * animateDelay) : add();
   });
@@ -305,20 +306,106 @@ function restoreLayerChoices() {
   }
 }
 
-/** Christmas-morning intro: fly in from the region, then pop the stands in one at a time. */
-export function flyIntro() {
+// ---------- Christmas-morning intro (driven by intro.js) ----------
+const INTRO_LAYERS = ['boundary', 'creeks', 'trails', 'cones', 'gates', 'stands', 'sign', 'tracks', 'cams'];
+
+/** Behind the black screen: hide every pin and line, and park on the property so its sharp imagery loads. */
+export function introPrepare() {
+  ctx.introRunning = true; introDone = true; el.classList.add('intro');
+  map.invalidateSize();
+  INTRO_LAYERS.forEach((k) => map.removeLayer(layers[k]));
+  layers.stands.clearLayers(); markers.clear(); layers.cones.clearLayers();
+  map.fitBounds(propertyBounds(), { animate: false });
+}
+
+function introStart() {
+  const end = map.getBoundsZoom(propertyBounds());
+  return { center: L.latLng(window.CAMP_CONFIG.regionCenter), zoom: Math.max(9, end - 4.25), end };
+}
+
+/** Fetch the USGS tiles the fly-in will pass over, so it never shows empty squares. Resolves when done. */
+export function introPreload() {
+  const { center: a, zoom: z0, end: z1 } = introStart();
+  const b = propertyBounds().getCenter();
+  const size = map.getSize(), pad = L.point(256, 256), urls = new Set();
+  for (let i = 0; i <= 12; i++) {
+    const t = i / 12;
+    const z = Math.min(16, Math.round(z0 - 0.75 + (z1 - z0 + 0.75) * t));
+    const c = L.latLng(a.lat + (b.lat - a.lat) * t, a.lng + (b.lng - a.lng) * t);
+    const p = map.project(c, z), half = size.divideBy(2).add(pad);
+    const lo = p.subtract(half).divideBy(256).floor(), hi = p.add(half).divideBy(256).floor();
+    for (let x = lo.x; x <= hi.x; x++) for (let y = lo.y; y <= hi.y; y++) urls.add(L.Util.template(USGS_URL, { z, x, y }));
+  }
+  return Promise.all([...urls].map((u) => new Promise((res) => {
+    const im = new Image(); im.crossOrigin = 'anonymous'; im.onload = im.onerror = res; im.src = u;
+  })));
+}
+
+/** Jump high above the county and glide down to the property on the fast imagery. */
+export function introFly({ duration = 7, signal } = {}) {
   return new Promise((resolve) => {
-    ctx.introRunning = true; introDone = true; el.classList.add('intro');
-    layers.stands.clearLayers(); layers.cones.clearLayers(); map.removeLayer(layers.gates);
-    map.invalidateSize();
-    map.setView(window.CAMP_CONFIG.regionCenter, 10, { animate: false });
+    const { center, zoom } = introStart();
+    el.classList.add('intro-fly');
+    map.setView(center, zoom, { animate: false });
+    let done = false;
+    const finish = () => { if (!done) { done = true; resolve(); } };
+    signal?.addEventListener('abort', () => { map.stop(); finish(); }, { once: true });
     setTimeout(() => {
-      map.flyToBounds(propertyBounds(), { duration: 4.5 });
-      map.once('moveend', () => {
-        drawStands({ animateDelay: 420 });
-        setTimeout(() => { if (layerShown('gates')) layers.gates.addTo(map); ctx.introRunning = false; el.classList.remove('intro'); drawWind(); resolve(); }, ctx.camp.stands.length * 420 + 500);
-      });
+      if (done) return;
+      map.once('moveend', finish);
+      map.flyToBounds(propertyBounds(), { duration, easeLinearity: 0.15 });
+      // If the phone pauses the animation (app sent to background), don't leave the intro hanging.
+      setTimeout(() => { if (!done) { map.stop(); map.fitBounds(propertyBounds(), { animate: false }); finish(); } }, duration * 1000 + 4000);
     }, 900);
+  });
+}
+
+/** Skip: straight to the property. */
+export function introSkip() { map.stop(); map.fitBounds(propertyBounds(), { animate: false }); }
+
+/** Arrival: sharp imagery fades in, the property line draws itself, then creeks, stands, gates and wind. */
+export async function introReveal({ fast = false } = {}) {
+  const wait = (ms) => new Promise((r) => setTimeout(r, fast ? 0 : ms));
+  el.classList.remove('intro-fly');
+  if (layerShown('boundary')) { layers.boundary.addTo(map); if (!fast) drawOn(layers.boundary, 2200); }
+  await wait(900);
+  for (const k of ['creeks', 'trails']) if (layerShown(k)) { layers[k].addTo(map); if (!fast) fadeIn(layers[k], 1200); }
+  await wait(700);
+  if (layerShown('stands')) layers.stands.addTo(map);
+  drawStands({ animateDelay: fast ? 0 : 150 });
+  await wait(ctx.camp.stands.length * 150 + 600);
+  if (layerShown('gates')) { layers.gates.addTo(map); if (!fast) fadeIn(layers.gates, 900); }
+  for (const k of ['sign', 'tracks', 'cams']) if (layerShown(k)) layers[k].addTo(map);
+  if (layerShown('cones')) layers.cones.addTo(map);
+  drawWind(); // while introRunning is still set, so the pins just drawn keep their animation
+  ctx.introRunning = false; el.classList.remove('intro');
+  if (!fast) fadeIn(layers.cones, 1400);
+  await wait(1000);
+}
+
+function eachLeaf(group, fn) {
+  group.eachLayer((l) => (l.eachLayer ? eachLeaf(l, fn) : fn(l)));
+}
+/** Animate a line layer drawing itself from one end to the other. */
+function drawOn(group, ms) {
+  eachLeaf(group, (l) => {
+    const p = l._path; if (!p?.getTotalLength) return;
+    const len = Math.ceil(p.getTotalLength());
+    p.style.transition = 'none'; p.style.strokeDasharray = `${len} ${len}`; p.style.strokeDashoffset = String(len);
+    p.getBoundingClientRect();
+    p.style.transition = `stroke-dashoffset ${ms}ms cubic-bezier(.45,0,.2,1)`; p.style.strokeDashoffset = '0';
+    setTimeout(() => { p.style.transition = ''; p.style.strokeDasharray = ''; p.style.strokeDashoffset = ''; }, ms + 80);
+  });
+}
+/** Fade lines or markers (and their labels) in. Opacity only, so Leaflet's positioning is untouched. */
+function fadeIn(group, ms) {
+  eachLeaf(group, (l) => {
+    for (const e of [l._path, l.getElement?.(), l.getTooltip?.()?.getElement()]) {
+      if (!e) continue;
+      e.style.transition = 'none'; e.style.opacity = '0'; e.getBoundingClientRect();
+      e.style.transition = `opacity ${ms}ms ease`; e.style.opacity = '';
+      setTimeout(() => { e.style.transition = ''; }, ms + 80);
+    }
   });
 }
 
